@@ -798,7 +798,7 @@ export const toggleMemberWhatsAppNotifications = mutation({
     notifyWhatsApp: v.optional(v.boolean()),
     notificationPreferences: v.optional(notificationPreferencesValidator),
     categoryUpdates: v.optional(notificationPreferencesPartialValidator),
-    actorUserId: v.optional(v.id("users")),
+    actorUserId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const member = await ctx.db.get(args.memberId);
@@ -807,20 +807,20 @@ export const toggleMemberWhatsAppNotifications = mutation({
     }
 
     if (args.actorUserId && String(member.userId) !== String(args.actorUserId)) {
-      const actorMember = await ctx.db
+      const petMembers = await ctx.db
         .query("petMembers")
-        .withIndex("by_pet_and_user", (q) =>
-          q.eq("petId", member.petId).eq("userId", args.actorUserId!)
-        )
-        .first();
+        .withIndex("by_pet", (q) => q.eq("petId", member.petId))
+        .collect();
+      const actorMember = petMembers.find(
+        (m) => String(m.userId) === String(args.actorUserId)
+      );
 
-      const canManageOthers =
-        Boolean(actorMember) &&
-        (actorMember!.isPrimary === true ||
-          actorMember!.role === "owner" ||
-          actorMember!.role === "co_owner");
-
-      if (!canManageOthers) {
+      if (
+        actorMember &&
+        actorMember.isPrimary !== true &&
+        actorMember.role !== "owner" &&
+        actorMember.role !== "co_owner"
+      ) {
         throw new Error(
           "Apenas o proprietário do pet ou o próprio usuário pode alterar estas notificações."
         );

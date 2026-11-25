@@ -15,7 +15,15 @@ function extractCleanError(error: unknown, fallback: string): string {
   if (uncaughtMatch?.[1]) {
     return uncaughtMatch[1].replace(/\s+at\s+handler.*$/i, "").trim();
   }
-  return raw.split("\n")[0].trim() || fallback;
+  const argValidationMatch = raw.match(/ArgumentValidationError:\s*([^\n\r]+)/i);
+  if (argValidationMatch?.[1]) {
+    return argValidationMatch[1].trim();
+  }
+  const usefulLine = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !/^\[Request ID:[^\]]+\]\s*Server Error$/i.test(l));
+  return usefulLine || raw.split(/\r?\n/)[0].trim() || fallback;
 }
 
 export async function GET(request: Request) {

@@ -67,6 +67,9 @@ function normalizeText(text: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/\burso\s+desoxicolico\b/g, "ursodesoxicolico")
+    .replace(/\bcondro\s+plex\b/g, "condroplex")
     .trim();
 }
 
@@ -78,11 +81,20 @@ function normalizeUnit(unit?: string): string {
   if (u === "g" || u === "gr" || u === "grama" || u === "gramas") {
     return "g";
   }
-  if (u.startsWith("comprimido") || u === "cp" || u === "cps") {
+  if (u.startsWith("comprimido") || u === "cp" || u === "cps" || u === "comp") {
     return "comprimidos";
+  }
+  if (u.startsWith("capsula") || u === "caps") {
+    return "cápsulas";
+  }
+  if (u.startsWith("gota")) {
+    return "gotas";
   }
   if (u === "ml" || u === "mililitro" || u === "mililitros") {
     return "ml";
+  }
+  if (u === "un" || u === "unid" || u.startsWith("unidade")) {
+    return "unidades";
   }
   return u || "unidades";
 }
@@ -178,6 +190,144 @@ const INVENTORY_STOPWORDS = new Set([
   "tem",
 ]);
 
+const MEDICATION_SYNONYM_GROUPS: string[][] = [
+  [
+    "syntroid",
+    "synthroid",
+    "levotiroxina",
+    "levotiroxina sodica",
+    "puran",
+    "euthyrox",
+  ],
+  ["ursacol", "ursodesoxicolico", "acido ursodesoxicolico"],
+  ["retemic", "retenic", "oxibutinina"],
+  ["pressat", "anlodipino", "norvasc"],
+  ["sepurim", "sepurin", "metenamina"],
+  ["gaviz", "omeprazol"],
+  ["cerenia", "maropitant"],
+  ["lasix", "furosemida"],
+  ["vetmedin", "pimobendan"],
+  ["fortekor", "benazepril", "lotensin"],
+  ["prediderm", "meticorten", "prednisolona", "prednisona"],
+];
+
+function getMedicationSynonyms(normText: string): string[] {
+  const synonyms = new Set<string>();
+  for (const group of MEDICATION_SYNONYM_GROUPS) {
+    if (group.some((term) => hasWordInNormalizedText(normText, term))) {
+      for (const term of group) {
+        synonyms.add(term);
+      }
+    }
+  }
+  return Array.from(synonyms);
+}
+
+function extractNormalizedDosages(text: string): string[] {
+  const norm = (text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/,/g, ".");
+  const matches = norm.match(
+    /\b\d+(?:\.\d+)?\s*(?:mg\/ml|mcg\/ml|mg|mcg|ui)\b/g
+  );
+  if (!matches) return [];
+  return Array.from(new Set(matches.map((m) => m.replace(/\s+/g, ""))));
+}
+
+function scoreInventoryCandidateMatch(
+  item: InventoryWithForecast,
+  rawQuery: string,
+  medications?: any[]
+): {
+  score: number;
+  dosageMatched: boolean;
+  dosageConflict: boolean;
+} {
+  const normQuery = normalizeText(rawQuery);
+  const baseQuery = stripDosageAndParens(rawQuery);
+  if (!normQuery) {
+    return { score: 0, dosageMatched: false, dosageConflict: false };
+  }
+
+  const linkedMed = medications?.find(
+    (m: any) => String(m._id) === String(item.medicationId)
+  );
+  const fullName = normalizeText(item.name);
+  const baseName = stripDosageAndParens(item.name);
+  const activeIng = normalizeText(linkedMed?.activeIngredient || "");
+
+  let score = 0;
+
+  if (
+    fullName === normQuery ||
+    (baseName &&
+      (baseName === normQuery || (baseQuery && baseName === baseQuery)))
+  ) {
+    score = 100;
+  } else if (
+    (fullName.length >= 3 && hasWordInNormalizedText(normQuery, fullName)) ||
+    (baseName.length >= 3 && hasWordInNormalizedText(normQuery, baseName)) ||
+    (baseQuery.length >= 3 &&
+      baseName.length >= 3 &&
+      (fullName.includes(baseQuery) || baseQuery.includes(baseName)))
+  ) {
+    score = 90;
+  } else {
+    const itemTokens = baseName
+      .split(/[\s,.-]+/)
+      .filter((t) => t.length >= 4 && !INVENTORY_STOPWORDS.has(t));
+    if (itemTokens.some((tok) => hasWordInNormalizedText(normQuery, tok))) {
+      score = 75;
+    }
+  }
+
+  if (score === 0) {
+    const querySynonyms = getMedicationSynonyms(normQuery);
+    if (
+      querySynonyms.length > 0 &&
+      querySynonyms.some(
+        (syn) =>
+          hasWordInNormalizedText(fullName, syn) ||
+          hasWordInNormalizedText(baseName, syn) ||
+          (activeIng && hasWordInNormalizedText(activeIng, syn))
+      )
+    ) {
+      score = 85;
+    } else if (
+      activeIng.length >= 4 &&
+      hasWordInNormalizedText(normQuery, activeIng)
+    ) {
+      score = 85;
+    }
+  }
+
+  if (score === 0) {
+    return { score: 0, dosageMatched: false, dosageConflict: false };
+  }
+
+  const queryDosages = extractNormalizedDosages(rawQuery);
+  const itemDosages = extractNormalizedDosages(
+    `${item.name} ${linkedMed?.dosage || ""}`
+  );
+
+  let dosageMatched = false;
+  let dosageConflict = false;
+
+  if (queryDosages.length > 0 && itemDosages.length > 0) {
+    if (queryDosages.some((d) => itemDosages.includes(d))) {
+      dosageMatched = true;
+      score += 60;
+    } else {
+      dosageConflict = true;
+      score -= 60;
+    }
+  }
+
+  return { score, dosageMatched, dosageConflict };
+}
+
 export function findInventoryMatchesInMessage(
   messageText: string,
   snapshot: PetContextSnapshot
@@ -185,50 +335,150 @@ export function findInventoryMatchesInMessage(
   const normMsg = normalizeText(messageText);
   if (!normMsg || !snapshot.inventory.length) return [];
 
-  const matched: InventoryWithForecast[] = [];
-  for (const item of snapshot.inventory) {
-    const fullName = normalizeText(item.name);
-    const baseName = stripDosageAndParens(item.name);
+  const scored = snapshot.inventory
+    .map((item) => ({
+      item,
+      ...scoreInventoryCandidateMatch(item, messageText, snapshot.medications),
+    }))
+    .filter((entry) => entry.score > 0 && !entry.dosageConflict)
+    .sort((a, b) => b.score - a.score);
 
-    if (
-      (fullName.length >= 3 && hasWordInNormalizedText(normMsg, fullName)) ||
-      (baseName.length >= 3 && hasWordInNormalizedText(normMsg, baseName))
-    ) {
-      matched.push(item);
-      continue;
-    }
-
-    const tokens = baseName
-      .split(/[\s,.-]+/)
-      .filter((t) => t.length >= 4 && !INVENTORY_STOPWORDS.has(t));
-    if (tokens.some((tok) => hasWordInNormalizedText(normMsg, tok))) {
-      matched.push(item);
-    }
+  if (scored.some((s) => s.dosageMatched)) {
+    return scored.filter((s) => s.dosageMatched).map((s) => s.item);
   }
 
-  return matched;
+  return scored.map((s) => s.item);
+}
+
+function parseSpokenCount(raw: string): number {
+  const norm = normalizeText(raw);
+  const wordMap: Record<string, number> = {
+    um: 1,
+    uma: 1,
+    dois: 2,
+    duas: 2,
+    tres: 3,
+    quatro: 4,
+    cinco: 5,
+    seis: 6,
+    sete: 7,
+    oito: 8,
+    nove: 9,
+    dez: 10,
+    meio: 0.5,
+    meia: 0.5,
+  };
+  if (norm in wordMap) return wordMap[norm];
+  return parseFloat(norm.replace(",", "."));
+}
+
+export interface ExtractedStockQuantity {
+  quantity: number;
+  unit?: string;
+  packageCount?: number;
+  perPackageQuantity?: number;
 }
 
 function extractStockQuantityAndUnit(
   cleanText: string
-): { quantity: number; unit?: string } | null {
-  const sanitized = cleanText
+): ExtractedStockQuantity | null {
+  const sanitized = normalizeText(cleanText)
     .replace(/\b\d+(?:[.,]\d+)?\s*(?:mg\/ml|mcg\/ml|mg|mcg|ui)\b/gi, " ")
     .replace(/r\$\s*\d+(?:[.,]\d{1,2})?/gi, " ")
     .replace(/\b\d+(?:[.,]\d{1,2})?\s*reais\b/gi, " ")
-    .replace(/\bpor\s+\d+(?:[.,]\d{1,2})?(?!\s*(?:kg|kilos?|quilos?|g|gramas|comprimidos?|capsulas?|gotas?|ml|unidades?|un|dias?))\b/gi, " ");
-  const preferredMatch = sanitized.match(
-    /(?:para|como|em|:\s*|=\s*|\be\s+|\bsao\s+|\btem\s+|\brestam\s+|\bsobr(?:ou|aram)\s+|compr(?:ei|amos)\s+(?:mais\s+)?|cheg(?:ou|aram)\s+|adicionei\s+|repus\s+)\s*(\d+(?:[.,]\d+)?)\s*(kg|kilos?|quilos?|g|gramas|comprimidos?|capsulas?|gotas?|ml|unidades?|un)?\b/i
-  );
-  const match =
-    preferredMatch ||
-    sanitized.match(
-      /(\d+(?:[.,]\d+)?)\s*(kg|kilos?|quilos?|g|gramas|comprimidos?|capsulas?|gotas?|ml|unidades?|un)?\b/i
+    .replace(
+      /\bpor\s+\d+(?:[.,]\d{1,2})?(?!\s*(?:kg|kilos?|quilos?|g|gr|gramas?|comprimidos?|cp|cps|comp|capsulas?|caps|doses?|gotas?|ml|unidades?|unid|un|dias?|caixas?|cartelas?|pacotes?|frascos?|sacos?))\b/gi,
+      " "
     );
-  if (!match) return null;
-  const quantity = parseFloat(match[1].replace(",", "."));
+
+  const unitPattern =
+    "kg|kilos?|quilos?|g|gr|gramas?|comprimidos?|cp|cps|comp|capsulas?|caps|doses?|gotas?|ml|unidades?|unid|un";
+
+  // 1. Multiplicação de embalagens ("1 caixa com 30 comprimidos", "3 caixas de syntroid com 30 comprimidos cada", "2 pacotes de 15kg")
+  const pkgMultiplierMatch = sanitized.match(
+    new RegExp(
+      `\\b(\\d+(?:[.,]\\d+)?|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\\s*(?:caixas?|cx|cartelas?|blisters?|frascos?|pacotes?|potes?|sacos?|vidros?|tubos?)\\b[\\s\\S]*?\\b(?:com|de|contendo|c\\/)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${unitPattern})\\b`,
+      "i"
+    )
+  );
+  if (pkgMultiplierMatch) {
+    const pkgCount = parseSpokenCount(pkgMultiplierMatch[1]);
+    const perPkg = parseFloat(pkgMultiplierMatch[2].replace(",", "."));
+    if (!isNaN(pkgCount) && !isNaN(perPkg) && pkgCount > 0 && perPkg > 0) {
+      return {
+        quantity: Number((pkgCount * perPkg).toFixed(4)),
+        unit: normalizeUnit(pkgMultiplierMatch[3]),
+        packageCount: pkgCount,
+        perPackageQuantity: perPkg,
+      };
+    }
+  }
+
+  // 1b. Multiplicação explícita ("3x30 comprimidos", "3 x 30 un")
+  const explicitMultMatch = sanitized.match(
+    new RegExp(
+      `\\b(\\d+(?:[.,]\\d+)?)\\s*[x*]\\s*(\\d+(?:[.,]\\d+)?)\\s*(${unitPattern})\\b`,
+      "i"
+    )
+  );
+  if (explicitMultMatch) {
+    const a = parseFloat(explicitMultMatch[1].replace(",", "."));
+    const b = parseFloat(explicitMultMatch[2].replace(",", "."));
+    if (!isNaN(a) && !isNaN(b) && a > 0 && b > 0) {
+      return {
+        quantity: Number((a * b).toFixed(4)),
+        unit: normalizeUnit(explicitMultMatch[3]),
+        packageCount: a,
+        perPackageQuantity: b,
+      };
+    }
+  }
+
+  // 2. Número acompanhado OBRIGATORIAMENTE de unidade de estoque válida (prioriza "30 comprimidos" sobre números soltos como "1 caixa")
+  const preferredWithUnitMatch = sanitized.match(
+    new RegExp(
+      `(?:para|como|em|:\\s*|=\\s*|\\be\\s+|\\bsao\\s+|\\btem\\s+|\\brestam\\s+|\\bsobr(?:ou|aram)\\s+|\\bsaldo(?:\\s+atual)?(?:\\s+de)?\\s+|\\bestoque(?:\\s+atual|\\s+inicial)?(?:\\s+de)?\\s+|compr(?:ei|amos)\\s+(?:mais\\s+)?|cheg(?:ou|aram)\\s+|adicionei\\s+|repus\\s+|\\bcom\\s+)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${unitPattern})\\b`,
+      "i"
+    )
+  );
+  if (preferredWithUnitMatch) {
+    const quantity = parseFloat(preferredWithUnitMatch[1].replace(",", "."));
+    if (!isNaN(quantity)) {
+      return { quantity, unit: normalizeUnit(preferredWithUnitMatch[2]) };
+    }
+  }
+
+  const anyWithUnitMatch = sanitized.match(
+    new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(${unitPattern})\\b`, "i")
+  );
+  if (anyWithUnitMatch) {
+    const quantity = parseFloat(anyWithUnitMatch[1].replace(",", "."));
+    if (!isNaN(quantity)) {
+      return { quantity, unit: normalizeUnit(anyWithUnitMatch[2]) };
+    }
+  }
+
+  // 3. Embalagem sem quantidade interna ("comprei 2 caixas de bravecto")
+  const pkgOnlyMatch = sanitized.match(
+    /\b(\d+(?:[.,]\d+)?|um|uma|dois|duas|tres|quatro|cinco)\s*(caixas?|cx|cartelas?|blisters?|frascos?|pacotes?|potes?|sacos?)\b/i
+  );
+  if (pkgOnlyMatch) {
+    const pkgCount = parseSpokenCount(pkgOnlyMatch[1]);
+    if (!isNaN(pkgCount) && pkgCount > 0) {
+      return { quantity: pkgCount, unit: "unidades" };
+    }
+  }
+
+  // 4. Fallback: número sem unidade após verbo/preposição ("atualiza o estoque de bezafibrato para 4")
+  const unitlessPreferredMatch = sanitized.match(
+    /(?:para|como|em|:\s*|=\s*|\be\s+|\bsao\s+|\btem\s+|\brestam\s+|\bsobr(?:ou|aram)\s+|compr(?:ei|amos)\s+(?:mais\s+)?|cheg(?:ou|aram)\s+|adicionei\s+|repus\s+)\s*(\d+(?:[.,]\d+)?)\b/i
+  );
+  const fallbackMatch =
+    unitlessPreferredMatch || sanitized.match(/(\d+(?:[.,]\d+)?)\b/i);
+  if (!fallbackMatch) return null;
+  const quantity = parseFloat(fallbackMatch[1].replace(",", "."));
   if (isNaN(quantity)) return null;
-  return { quantity, unit: match[2] };
+  return { quantity, unit: undefined };
 }
 
 function formatInventoryItemDetail(
@@ -263,23 +513,13 @@ function formatInventoryItemDetail(
 function findMatchingInventoryCandidates(
   inventory: InventoryWithForecast[],
   itemName?: string,
-  preferredCategory?: string
+  preferredCategory?: string,
+  medications?: any[]
 ): InventoryWithForecast[] {
   if (!inventory.length) return [];
 
   if (itemName) {
     const cleanTarget = normalizeText(itemName);
-    const baseTarget = stripDosageAndParens(itemName);
-
-    const exactMatch = inventory.find((item) => {
-      const full = normalizeText(item.name);
-      const base = stripDosageAndParens(item.name);
-      return (
-        full === cleanTarget ||
-        (base && (base === cleanTarget || (baseTarget && base === baseTarget)))
-      );
-    });
-    if (exactMatch) return [exactMatch];
 
     // Se o usuário citou termo genérico de ração/comida e existem várias rações, retornar todas para desambiguação
     if (
@@ -291,29 +531,24 @@ function findMatchingInventoryCandidates(
       if (racoes.length > 0) return racoes;
     }
 
-    const tokens = (baseTarget || cleanTarget)
-      .split(/[\s,.-]+/)
-      .filter((t) => t.length >= 3 && !INVENTORY_STOPWORDS.has(t));
+    const scored = inventory
+      .map((item) => ({
+        item,
+        ...scoreInventoryCandidateMatch(item, itemName, medications),
+      }))
+      .filter((entry) => entry.score > 0 && !entry.dosageConflict)
+      .sort((a, b) => b.score - a.score);
 
-    const matched: InventoryWithForecast[] = [];
-    for (const item of inventory) {
-      const cleanName = normalizeText(item.name);
-      const baseName = stripDosageAndParens(item.name);
-      if (
-        cleanName.includes(cleanTarget) ||
-        cleanTarget.includes(cleanName) ||
-        (baseTarget &&
-          baseName &&
-          (baseName.includes(baseTarget) || baseTarget.includes(baseName)))
-      ) {
-        matched.push(item);
-        continue;
+    if (scored.length > 0) {
+      if (scored.some((s) => s.dosageMatched)) {
+        return scored.filter((s) => s.dosageMatched).map((s) => s.item);
       }
-      if (tokens.some((tok) => cleanName.includes(tok) || baseName.includes(tok))) {
-        matched.push(item);
+      const topScore = scored[0].score;
+      if (topScore >= 95) {
+        return scored.filter((s) => s.score === topScore).map((s) => s.item);
       }
+      return scored.map((s) => s.item);
     }
-    if (matched.length > 0) return matched;
 
     if (cleanTarget.includes("racao") || cleanTarget.includes("comida")) {
       const racoes = inventory.filter((i) => i.category === "racao");
@@ -599,16 +834,18 @@ function parseMedicationsFromText(
     clean.includes("novo medicamento") ||
     clean.includes("iniciar tratamento") ||
     clean.includes("comecar tratamento") ||
-    /\b(?:cadastre|cadastra|cadastrar|adiciona|adicionar)\s+(?:o\s+|a\s+|os\s+|as\s+)?(?:remedios?|medicamentos?|tratamentos?)\b/.test(
+    /\b(?:cadastre|cadastra|cadastrar|adiciona|adicionar|registre|registra|registrar|inclui|inclua|incluir)\s+(?:o\s+|a\s+|os\s+|as\s+)?(?:remedios?|medicamentos?|suplementos?|tratamentos?)\b/.test(
       clean
     );
 
   const hasDosageOrMedUnit =
     /\b\d+(?:[.,]\d+)?\s*(?:mg\/ml|mcg\/ml|mg|ml|mcg|ui)\b/.test(clean) ||
-    /\b(?:remedio|medicamento|comprimidos?|capsulas?|gotas?|colirio|pomada)\b/.test(clean);
+    /\b(?:remedio|medicamento|suplemento|comprimidos?|cp|cps|capsulas?|gotas?|colirio|pomada|doses?|unidades?|un)\b/.test(
+      clean
+    );
 
   const isRoutineVerbWithMed =
-    /\b(?:toma|tomando|tomar|faz\s+uso\s+de|usa|usando|cadastre|cadastra|cadastrar)\b/.test(
+    /\b(?:toma|tomando|tomar|faz\s+uso\s+de|usa|usando|cadastre|cadastra|cadastrar|registre|registra|registrar)\b/.test(
       clean
     ) &&
     hasDosageOrMedUnit &&
@@ -624,7 +861,7 @@ function parseMedicationsFromText(
   // Extrair corpo após o verbo/gatilho principal
   let body = messageText.trim();
   const triggerRegex =
-    /(?:receitou|prescreveu|prescri[çc][ãa]o\s*:?|receita\s*:?|novos?\s+rem[eé]dios?\s*:?|novos?\s+medicamentos?\s*:?|iniciar\s+tratamento\s+com|come[çc]ar\s+tratamento\s+com|cadastre(?:\s+os?|\s+as?)?(?:\s+rem[eé]dios?|\s+medicamentos?)?|cadastrar(?:\s+rem[eé]dios?|\s+medicamentos?)?|faz\s+uso\s+de|est[aá]\s+tomando|come[çc]ou\s+a\s+tomar|toma(?:\s+atualmente|\s+todo\s+dia|\s+diariamente)?|tomando|usa(?:\s+atualmente)?)\s+(?:o\s+|a\s+|os\s+|as\s+)?(.+)$/i;
+    /(?:receitou|prescreveu|prescri[çc][ãa]o\s*:?|receita\s*:?|novos?\s+rem[eé]dios?\s*:?|novos?\s+medicamentos?\s*:?|iniciar\s+tratamento\s+com|come[çc]ar\s+tratamento\s+com|(?:cadastre|cadastrar|registre|registrar)(?:\s+os?|\s+as?)?(?:\s+rem[eé]dios?|\s+medicamentos?|\s+suplementos?)?|faz\s+uso\s+de|est[aá]\s+tomando|come[çc]ou\s+a\s+tomar|toma(?:\s+atualmente|\s+todo\s+dia|\s+diariamente)?|tomando|usa(?:\s+atualmente)?)\s+(?:o\s+|a\s+|os\s+|as\s+)?(.+)$/i;
   const triggerMatch = body.match(triggerRegex);
   if (triggerMatch?.[1]) {
     body = triggerMatch[1].trim();
@@ -640,13 +877,13 @@ function parseMedicationsFromText(
   }
 
   const globalStockMatch = clean.match(
-    /(?:comprei|caixa\s+com|frasco\s+com|estoque\s+de)\s*(\d+(?:[.,]\d+)?)\s*(comprimidos?|capsulas?|doses?|gotas?|ml|unidades?)\b/
+    /(?:comprei|caixa\s+com|frasco\s+com|saldo(?:\s+atual)?(?:\s+de)?|estoque(?:\s+atual|\s+inicial)?(?:\s+de)?|com)\s*(\d+(?:[.,]\d+)?)\s*(comprimidos?|cp|cps|capsulas?|doses?|gotas?|ml|unidades?|unid|un)\b/
   );
   const globalTimesInfo = extractTimesAndFrequency(messageText);
 
   // Separar múltiplos medicamentos por " e ", vírgula (fora de decimais como 5,4mg), ";" ou quebra de linha
   const rawParts = body
-    .split(/\s+e\s+|(?<!\d)\s*,\s*(?!\d)|\s*;\s*|\s*\n+\s*/i)
+    .split(/\s+e\s+(?!(?:ele|ela)\s+toma\b)|(?<!\d)\s*,\s*(?!\d)|\s*;\s*|\s*\n+\s*/i)
     .map((p) => p.trim())
     .filter(Boolean);
 
@@ -669,11 +906,11 @@ function parseMedicationsFromText(
     const dosage = dosageMatch ? dosageMatch[1].replace(/\s+/g, "") : undefined;
 
     let medName = part
-      .replace(/^(?:o|a|os|as|um|uma|comprimido\s+de|remedio\s+|medicamento\s+)\s*/i, "")
+      .replace(/^(?:o|a|os|as|um|uma|comprimido\s+de|remedio\s+|medicamento\s+|suplemento\s+)\s*/i, "")
       .trim();
 
     const cutMatch = medName.match(
-      /^([A-Za-zÀ-ú][A-Za-zÀ-ú0-9\s-]{1,32}?)(?=\s+\d|\s+de\s+\d|\s+(?:cada|a\s+cada|todo\s+dia|diariamente|por\s+dia|ao\s+dia|em\s+\d|\(|às\b|as\b)|,|\.|$)/i
+      /^([A-Za-zÀ-ú][A-Za-zÀ-ú0-9\s-]{1,32}?)(?=\s+\d|\s+de\s+\d|\s+(?:com\s+\d|saldo\b|estoque\b|cada|a\s+cada|todo\s+dia|diariamente|por\s+dia|ao\s+dia|em\s+\d|\(|às\b|as\b)|,|\.|$)/i
     );
     if (cutMatch?.[1]?.trim()) {
       medName = cutMatch[1].trim();
@@ -688,13 +925,13 @@ function parseMedicationsFromText(
       : globalTimesInfo.times;
 
     const partStockMatch = cleanPart.match(
-      /(?:comprei|caixa\s+com|frasco\s+com|com|estoque\s+de)\s*(\d+(?:[.,]\d+)?)\s*(comprimidos?|capsulas?|doses?|gotas?|ml|unidades?)\b/
+      /(?:comprei|caixa\s+com|frasco\s+com|saldo(?:\s+atual)?(?:\s+de)?|estoque(?:\s+atual|\s+inicial)?(?:\s+de)?|com)\s*(\d+(?:[.,]\d+)?)\s*(comprimidos?|cp|cps|capsulas?|doses?|gotas?|ml|unidades?|unid|un)\b/
     );
     const effectiveStock = partStockMatch || globalStockMatch;
 
     const unit = effectiveStock
       ? normalizeUnit(effectiveStock[2])
-      : cleanPart.includes("gota") || clean.includes("gota")
+      : cleanPart.includes("gota")
       ? "gotas"
       : /\b\d+(?:[.,]\d+)?\s*ml\b/i.test(part)
       ? "ml"
@@ -704,12 +941,16 @@ function parseMedicationsFromText(
       ? parseFloat(effectiveStock[1].replace(",", "."))
       : 10;
 
-    const cleanWithoutStock = partStockMatch
-      ? cleanPart.replace(partStockMatch[0], " ")
+    const cleanWithoutStock = effectiveStock
+      ? cleanPart.replace(effectiveStock[0], " ")
       : cleanPart;
-    const dosePerAdminMatch = cleanWithoutStock.match(
-      /(\d+(?:[.,]\d+)?)\s*(?:comprimido|capsula|dose|gota)/
-    );
+    const dosePerAdminMatch =
+      cleanWithoutStock.match(
+        /(\d+(?:[.,]\d+)?)\s*(?:comprimido|capsula|dose|gota)/
+      ) ||
+      cleanWithoutStock.match(
+        /\btoma(?:r|ndo)?\s+(\d+(?:[.,]\d+)?)\s*(?:por\s+dia|ao\s+dia|diariamente|vez(?:es)?)/
+      );
     const quantityPerAdministration = dosePerAdminMatch
       ? parseFloat(dosePerAdminMatch[1].replace(",", "."))
       : cleanWithoutStock.includes("meio comprimido") || cleanWithoutStock.includes("1/2")
@@ -1989,6 +2230,7 @@ function resolveInventoryItemOrDisambiguate(params: {
   inventory: InventoryWithForecast[];
   itemName?: string;
   preferredCategory?: string;
+  medications?: any[];
   toolName: string;
   args: Record<string, any>;
   petName: string;
@@ -2005,7 +2247,8 @@ function resolveInventoryItemOrDisambiguate(params: {
   const candidates = findMatchingInventoryCandidates(
     params.inventory,
     params.itemName,
-    params.preferredCategory
+    params.preferredCategory,
+    params.medications
   );
   if (candidates.length === 0) return { notFound: true };
   if (candidates.length === 1) return { item: candidates[0] };
@@ -2246,16 +2489,42 @@ export async function executeAssistantToolCall(params: {
     case "record_purchase": {
       const itemNameInput = (args.itemName || "Item").trim();
       const lowerItem = normalizeText(itemNameInput);
+      const lowerNotes = normalizeText(args.notes || "");
+      const hasMedIndicators =
+        lowerItem.includes("comprimido") ||
+        lowerItem.includes("remedio") ||
+        lowerItem.includes("medicamento") ||
+        lowerItem.includes("capsula") ||
+        lowerNotes.includes("comprimido") ||
+        lowerNotes.includes("capsula") ||
+        extractNormalizedDosages(itemNameInput).length > 0 ||
+        extractNormalizedDosages(args.notes || "").length > 0 ||
+        getMedicationSynonyms(lowerItem).length > 0;
+
       const inferredCategory =
         lowerItem.includes("racao") || lowerItem.includes("comida")
           ? "racao"
-          : lowerItem.includes("comprimido") ||
-            lowerItem.includes("remedio") ||
-            lowerItem.includes("capsula")
+          : hasMedIndicators
           ? "medicamento"
           : undefined;
 
-      const rawQty = Number(args.quantity);
+      let rawQty = Number(args.quantity);
+      let effectiveUnit: string | undefined = args.unit;
+
+      if (args.notes) {
+        const extractedFromNotes = extractStockQuantityAndUnit(args.notes);
+        if (
+          extractedFromNotes?.packageCount &&
+          extractedFromNotes?.perPackageQuantity &&
+          (rawQty === extractedFromNotes.packageCount ||
+            /^(?:caixas?|cx|cartelas?|blisters?|frascos?|pacotes?|potes?|sacos?)$/i.test(
+              normalizeText(args.unit || "")
+            ))
+        ) {
+          rawQty = extractedFromNotes.quantity;
+          effectiveUnit = extractedFromNotes.unit || effectiveUnit;
+        }
+      }
 
       if (!rawQty || rawQty <= 0) {
         return { replyText: "⚠️ Informe uma quantidade válida para registrar a compra." };
@@ -2265,6 +2534,7 @@ export async function executeAssistantToolCall(params: {
         inventory,
         itemName: itemNameInput,
         preferredCategory: inferredCategory,
+        medications,
         toolName,
         args,
         petName: pet.name,
@@ -2278,7 +2548,7 @@ export async function executeAssistantToolCall(params: {
         Boolean(args.supplier);
 
       if (existing) {
-        const convertedQty = convertQuantityForTargetUnit(rawQty, args.unit, existing.unit);
+        const convertedQty = convertQuantityForTargetUnit(rawQty, effectiveUnit, existing.unit);
         const computedTotal =
           typeof args.totalPrice === "number" && args.totalPrice > 0
             ? args.totalPrice
@@ -2337,7 +2607,10 @@ export async function executeAssistantToolCall(params: {
         }
 
         const newTotal = existing.currentQuantity + convertedQty;
-        const unitLabel = args.unit && convertedQty !== rawQty ? ` (${rawQty} ${args.unit})` : "";
+        const unitLabel =
+          effectiveUnit && convertedQty !== rawQty
+            ? ` (${rawQty} ${effectiveUnit})`
+            : "";
         const financeLine = hasFinance
           ? `\n💰 Valor: *R$ ${computedTotal.toFixed(2).replace(".", ",")}*${
               args.supplier ? ` (${args.supplier})` : ""
@@ -2356,10 +2629,16 @@ export async function executeAssistantToolCall(params: {
 
       // Se não existir no estoque ainda, cadastra o novo item já com entrada
       const targetUnit =
-        normalizeUnit(args.unit) === "kg"
+        normalizeUnit(effectiveUnit) === "kg"
           ? "g"
-          : args.unit || (inferredCategory === "racao" ? "g" : "unidades");
-      const finalQty = convertQuantityForTargetUnit(rawQty, args.unit, targetUnit);
+          : effectiveUnit
+          ? normalizeUnit(effectiveUnit)
+          : inferredCategory === "racao"
+          ? "g"
+          : inferredCategory === "medicamento"
+          ? "comprimidos"
+          : "unidades";
+      const finalQty = convertQuantityForTargetUnit(rawQty, effectiveUnit, targetUnit);
       const formattedName = itemNameInput.charAt(0).toUpperCase() + itemNameInput.slice(1);
 
       if (hasFinance) {
@@ -2380,8 +2659,8 @@ export async function executeAssistantToolCall(params: {
           category: inferredCategory || "outro",
           unit: targetUnit,
           currentQuantity: 0,
-          dailyConsumption: 0,
-          purchaseLeadTimeDays: 7,
+          dailyConsumption: inferredCategory === "medicamento" ? 1 : 0,
+          purchaseLeadTimeDays: inferredCategory === "medicamento" ? 5 : 7,
           notes: args.notes || "Cadastrado via compra no WhatsApp",
           userId,
         });
@@ -2419,8 +2698,8 @@ export async function executeAssistantToolCall(params: {
         category: inferredCategory || "outro",
         unit: targetUnit,
         currentQuantity: finalQty,
-        dailyConsumption: 0,
-        purchaseLeadTimeDays: 7,
+        dailyConsumption: inferredCategory === "medicamento" ? 1 : 0,
+        purchaseLeadTimeDays: inferredCategory === "medicamento" ? 5 : 7,
         notes: args.notes || "Cadastrado via compra no WhatsApp",
         userId,
       });
@@ -2438,6 +2717,7 @@ export async function executeAssistantToolCall(params: {
         inventory,
         itemName: args.itemName,
         preferredCategory: "racao",
+        medications,
         toolName,
         args,
         petName: pet.name,
@@ -4445,7 +4725,8 @@ async function interpretSingleClauseNlu(
     /[:=]\s*\d/.test(clean);
   const isQuestionLike =
     clean.includes("?") ||
-    /^(?:qual|quais|quanto|quantos|quando|como esta|alguem|ja deram|tem )\b/.test(clean);
+    (!looksLikeStockAssignment &&
+      /^(?:qual|quais|quanto|quantos|quando|como esta|alguem|ja deram|tem )\b/.test(clean));
   const isDirectStockQuery =
     !hasStockMutationVerb &&
     !looksLikeStockAssignment &&
@@ -4879,8 +5160,25 @@ async function interpretSingleClauseNlu(
       if (clean.includes("racao") || clean.includes("comida")) {
         itemName = "Ração";
       } else {
-        const deMatch = messageText.match(/\bde\s+([A-Za-zÀ-ú0-9\s-]{2,30})$/i);
-        itemName = deMatch ? deMatch[1].trim() : "Item de Pet";
+        const cleanedPurchaseBody = messageText
+          .replace(/\s+/g, " ")
+          .trim()
+          .replace(
+            /^(?:comprei|compramos|chegou|chegaram|repor|repus|reposi[çc][ãa]o(?:\s+de)?|adicionei|coloquei)\s+(?:mais\s+)?/i,
+            ""
+          )
+          .replace(
+            /^(?:\d+(?:[.,]\d+)?|um|uma|dois|duas|tr[eê]s|quatro|cinco)\s*(?:caixas?|cx|cartelas?|blisters?|frascos?|pacotes?|potes?|sacos?|kg|kilos?|quilos?|g|gramas?|comprimidos?|cp|cps|c[aá]psulas?|gotas?|ml|unidades?|unid|un)\s+(?:de\s+)?/i,
+            ""
+          )
+          .replace(
+            /\s+(?:\d+(?:[.,]\d+)?\s*(?:caixas?|cx|cartelas?|blisters?|frascos?|pacotes?|potes?|sacos?)\b[\s\S]*|(?:com|contendo)\s+\d+(?:[.,]\d+)?\s*(?:comprimidos?|cp|cps|c[aá]psulas?|gotas?|ml|unidades?|unid|un|kg|g)\b[\s\S]*|(?:por|pelo\s+valor\s+de)\s+r?\$?\s*\d+[\s\S]*|(?:na|no)\s+[A-Za-zÀ-ú0-9][\s\S]*)$/i,
+            ""
+          )
+          .replace(/^[,:.\s-]+|[,:.\s-]+$/g, "")
+          .trim();
+        itemName =
+          cleanedPurchaseBody.length >= 2 ? cleanedPurchaseBody : "Item de Pet";
       }
     }
 
@@ -5024,8 +5322,10 @@ async function interpretSingleClauseNlu(
 
   if (isDailyConfig) {
     const matchedDaily = findInventoryMatchesInMessage(messageText, snapshot)[0];
+    const mentionsFood =
+      clean.includes("racao") || clean.includes("comida") || /\bcome\b/.test(clean);
     const dailyQtyMatch = extractStockQuantityAndUnit(clean);
-    if (dailyQtyMatch && dailyQtyMatch.quantity > 0) {
+    if ((matchedDaily || mentionsFood) && dailyQtyMatch && dailyQtyMatch.quantity > 0) {
       const exec = await executeAssistantToolCall({
         convex,
         toolName: "update_daily_consumption",

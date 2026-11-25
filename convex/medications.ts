@@ -322,28 +322,61 @@ export const create = mutation({
       active: true,
     });
 
-    // 3. Se ativo, criar Item de Estoque e administrações
+    // 3. Se ativo, criar ou vincular Item de Estoque e administrações
     if (initialStatus === "active") {
       const dailyConsumption = args.quantityPerAdministration * cleanTimes.length;
+      const targetInvName = buildInventoryItemName(args.name, args.dosage);
+      const petInvItems = await ctx.db
+        .query("inventoryItems")
+        .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+        .collect();
+      const unlinkedMatch = petInvItems.find(
+        (item) =>
+          !item.medicationId &&
+          (normalizeTextKey(item.name) === normalizeTextKey(targetInvName) ||
+            normalizeTextKey(item.name) === normalizeTextKey(args.name))
+      );
+
+      const effectiveInitialQty =
+        args.initialStockQuantity > 0
+          ? args.initialStockQuantity
+          : unlinkedMatch?.currentQuantity ?? 0;
+
       const computed = computeInventoryStatus(
-        args.initialStockQuantity,
+        effectiveInitialQty,
         dailyConsumption,
         args.purchaseLeadTimeDays
       );
 
-      const invId = await ctx.db.insert("inventoryItems", {
-        petId: args.petId,
-        medicationId: medId,
-        name: buildInventoryItemName(args.name, args.dosage),
-        category: "medicamento",
-        unit,
-        currentQuantity: args.initialStockQuantity,
-        dailyConsumption,
-        purchaseLeadTimeDays: args.purchaseLeadTimeDays,
-        referenceDate: now.toISOString(),
-        status: computed.status,
-        estimatedEndDate: computed.estimatedEndDate,
-      });
+      let invId;
+      if (unlinkedMatch) {
+        invId = unlinkedMatch._id;
+        await ctx.db.patch(unlinkedMatch._id, {
+          medicationId: medId,
+          name: targetInvName,
+          category: "medicamento",
+          unit,
+          currentQuantity: effectiveInitialQty,
+          dailyConsumption,
+          purchaseLeadTimeDays: args.purchaseLeadTimeDays,
+          status: computed.status,
+          estimatedEndDate: computed.estimatedEndDate,
+        });
+      } else {
+        invId = await ctx.db.insert("inventoryItems", {
+          petId: args.petId,
+          medicationId: medId,
+          name: targetInvName,
+          category: "medicamento",
+          unit,
+          currentQuantity: args.initialStockQuantity,
+          dailyConsumption,
+          purchaseLeadTimeDays: args.purchaseLeadTimeDays,
+          referenceDate: now.toISOString(),
+          status: computed.status,
+          estimatedEndDate: computed.estimatedEndDate,
+        });
+      }
 
       if (args.initialStockQuantity > 0) {
         await ctx.db.insert("inventoryTransactions", {
@@ -881,7 +914,7 @@ export const syncRoutineMedications = mutation({
       }
     }
 
-    // 2. Mapear cronogramas ativos dos medicamentos sobreviventes
+    // 2. Mapear cronogramas ativos dos medicamentos sobreviventes e sincronizar item de estoque vinculado
     const activeScheduleByMedId = new Map<
       string,
       { schedule: any; cleanTimes: string[] }
@@ -892,10 +925,38 @@ export const syncRoutineMedications = mutation({
         .withIndex("by_medication", (q) => q.eq("medicationId", med._id))
         .first();
       if (schedule && schedule.active) {
+        const cleanTimes = normalizeTimesArray(schedule.times);
         activeScheduleByMedId.set(String(med._id), {
           schedule,
-          cleanTimes: normalizeTimesArray(schedule.times),
+          cleanTimes,
         });
+
+        const inv = invByMedId.get(String(med._id));
+        if (inv) {
+          const expectedName = buildInventoryItemName(med.name, med.dosage);
+          const expectedDaily =
+            (schedule.quantityPerAdministration || 1) * cleanTimes.length;
+          const expectedUnit = med.unit || inv.unit;
+          const computed = computeInventoryStatus(
+            inv.currentQuantity,
+            expectedDaily,
+            inv.purchaseLeadTimeDays
+          );
+          if (
+            inv.name !== expectedName ||
+            inv.dailyConsumption !== expectedDaily ||
+            inv.unit !== expectedUnit ||
+            inv.status !== computed.status
+          ) {
+            await ctx.db.patch(inv._id, {
+              name: expectedName,
+              dailyConsumption: expectedDaily,
+              unit: expectedUnit,
+              status: computed.status,
+              estimatedEndDate: computed.estimatedEndDate,
+            });
+          }
+        }
       }
     }
 

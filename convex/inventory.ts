@@ -84,6 +84,37 @@ export const listByPet = query({
   },
 });
 
+function normalizeInventoryKey(s: string | undefined): string {
+  return String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function extractMedBaseAndDosage(rawName: string): {
+  baseName: string;
+  dosage?: string;
+} {
+  const trimmed = rawName.trim();
+  const dosageMatch = trimmed.match(
+    /\b(\d+(?:[.,]\d+)?\s*(?:mg\/ml|mcg\/ml|mg|mcg|ui))\b/i
+  );
+  const dosage = dosageMatch ? dosageMatch[1].replace(/\s+/g, "") : undefined;
+  const stripped = dosageMatch
+    ? trimmed
+        .replace(dosageMatch[0], " ")
+        .replace(/\s{2,}/g, " ")
+        .replace(/^[,:.\s-]+|[,:.\s-]+$/g, "")
+        .trim()
+    : trimmed;
+  return {
+    baseName: stripped.length >= 2 ? stripped : trimmed,
+    dosage,
+  };
+}
+
 export const createItem = mutation({
   args: {
     petId: v.id("pets"),
@@ -98,16 +129,72 @@ export const createItem = mutation({
   },
   handler: async (ctx, args) => {
     const now = new Date().toISOString();
+    let linkedMedicationId: any = undefined;
+
+    if (args.category === "medicamento" || args.category === "suplemento") {
+      const { baseName, dosage } = extractMedBaseAndDosage(args.name);
+      const existingMeds = await ctx.db
+        .query("medications")
+        .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+        .collect();
+
+      const matchedMed = existingMeds.find((m) => {
+        if (m.status === "rejected") return false;
+        const mBase = normalizeInventoryKey(m.name);
+        const targetBase = normalizeInventoryKey(baseName);
+        if (mBase !== targetBase) return false;
+        const mDosage = normalizeInventoryKey(m.dosage);
+        const targetDosage = normalizeInventoryKey(dosage);
+        return !mDosage || !targetDosage || mDosage === targetDosage;
+      });
+
+      if (matchedMed) {
+        linkedMedicationId = matchedMed._id;
+      } else {
+        const dailyDose = args.dailyConsumption > 0 ? args.dailyConsumption : 1;
+        linkedMedicationId = await ctx.db.insert("medications", {
+          petId: args.petId,
+          name: baseName,
+          dosage,
+          unit: args.unit,
+          startDate: now,
+          status: "active",
+          prescribedById: args.userId,
+          approvedById: args.userId,
+          approvedAt: Date.now(),
+          notes: args.notes,
+        });
+
+        await ctx.db.insert("medicationSchedules", {
+          medicationId: linkedMedicationId,
+          quantityPerAdministration: dailyDose,
+          administrationsPerDay: 1,
+          frequency: "daily",
+          times: ["08:00"],
+          startDate: now,
+          active: true,
+        });
+      }
+    }
+
+    const computed = computeInventoryStatus(
+      args.currentQuantity,
+      args.dailyConsumption,
+      args.purchaseLeadTimeDays
+    );
+
     const itemId = await ctx.db.insert("inventoryItems", {
       petId: args.petId,
-      name: args.name,
+      medicationId: linkedMedicationId,
+      name: args.name.trim(),
       category: args.category,
       unit: args.unit,
       currentQuantity: args.currentQuantity,
       dailyConsumption: args.dailyConsumption,
       purchaseLeadTimeDays: args.purchaseLeadTimeDays,
       referenceDate: now,
-      status: args.currentQuantity > 0 ? "OK" : "SEM ESTOQUE",
+      status: computed.status,
+      estimatedEndDate: computed.estimatedEndDate,
       notes: args.notes,
     });
 
@@ -180,10 +267,44 @@ export const updateItem = mutation({
 
     await ctx.db.patch(args.id, patch);
 
-    if (existing.medicationId && args.unit !== undefined) {
+    if (existing.medicationId) {
       const med = await ctx.db.get(existing.medicationId);
       if (med) {
-        await ctx.db.patch(med._id, { unit: args.unit });
+        const medPatch: Record<string, any> = {};
+        if (args.unit !== undefined) {
+          medPatch.unit = args.unit;
+        }
+        if (args.name !== undefined) {
+          const { baseName, dosage } = extractMedBaseAndDosage(args.name);
+          medPatch.name = baseName;
+          if (dosage !== undefined) {
+            medPatch.dosage = dosage;
+          }
+        }
+        if (Object.keys(medPatch).length > 0) {
+          await ctx.db.patch(med._id, medPatch);
+        }
+
+        if (args.dailyConsumption !== undefined && args.dailyConsumption > 0) {
+          const sched = await ctx.db
+            .query("medicationSchedules")
+            .withIndex("by_medication", (q) => q.eq("medicationId", med._id))
+            .first();
+          if (sched) {
+            const timesCount =
+              Array.isArray(sched.times) && sched.times.length > 0
+                ? sched.times.length
+                : 1;
+            const nextQtyPerAdmin = Number(
+              (args.dailyConsumption / timesCount).toFixed(4)
+            );
+            if (nextQtyPerAdmin > 0 && sched.quantityPerAdministration !== nextQtyPerAdmin) {
+              await ctx.db.patch(sched._id, {
+                quantityPerAdministration: nextQtyPerAdmin,
+              });
+            }
+          }
+        }
       }
     }
 
@@ -277,15 +398,62 @@ export const updateParams = mutation({
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("Item de estoque não encontrado");
 
-    const patch: any = {};
+    const nextQty =
+      args.currentQuantity !== undefined ? args.currentQuantity : existing.currentQuantity;
+    const nextDaily =
+      args.dailyConsumption !== undefined ? args.dailyConsumption : existing.dailyConsumption;
+    const nextLeadTime =
+      args.purchaseLeadTimeDays !== undefined
+        ? args.purchaseLeadTimeDays
+        : existing.purchaseLeadTimeDays;
+    const computed = computeInventoryStatus(nextQty, nextDaily, nextLeadTime);
+
+    const patch: any = {
+      status: args.status !== undefined ? args.status : computed.status,
+      estimatedEndDate:
+        args.estimatedEndDate !== undefined
+          ? args.estimatedEndDate
+          : computed.estimatedEndDate,
+    };
     if (args.dailyConsumption !== undefined) patch.dailyConsumption = args.dailyConsumption;
     if (args.purchaseLeadTimeDays !== undefined) patch.purchaseLeadTimeDays = args.purchaseLeadTimeDays;
     if (args.currentQuantity !== undefined) patch.currentQuantity = args.currentQuantity;
     if (args.unit !== undefined) patch.unit = args.unit;
-    if (args.status !== undefined) patch.status = args.status;
-    if (args.estimatedEndDate !== undefined) patch.estimatedEndDate = args.estimatedEndDate;
+    if (patch.status === "OK") {
+      patch.lastLowStockAlertDate = undefined;
+      patch.lastLowStockAlertStatus = undefined;
+    }
 
     await ctx.db.patch(args.id, patch);
+
+    if (existing.medicationId) {
+      const med = await ctx.db.get(existing.medicationId);
+      if (med) {
+        if (args.unit !== undefined) {
+          await ctx.db.patch(med._id, { unit: args.unit });
+        }
+        if (args.dailyConsumption !== undefined && args.dailyConsumption > 0) {
+          const sched = await ctx.db
+            .query("medicationSchedules")
+            .withIndex("by_medication", (q) => q.eq("medicationId", med._id))
+            .first();
+          if (sched) {
+            const timesCount =
+              Array.isArray(sched.times) && sched.times.length > 0
+                ? sched.times.length
+                : 1;
+            const nextQtyPerAdmin = Number(
+              (args.dailyConsumption / timesCount).toFixed(4)
+            );
+            if (nextQtyPerAdmin > 0 && sched.quantityPerAdministration !== nextQtyPerAdmin) {
+              await ctx.db.patch(sched._id, {
+                quantityPerAdministration: nextQtyPerAdmin,
+              });
+            }
+          }
+        }
+      }
+    }
 
     if (args.userId) {
       await ctx.db.insert("activityLogs", {
