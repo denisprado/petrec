@@ -20,16 +20,10 @@ import { format, isValid } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { MedicationModal } from "@/components/MedicationModal";
 import { StockForecastBadge } from "@/components/StockForecastBadge";
+import { formatSafeDate } from "@/lib/dateUtils";
 
 function safeFormat(dateVal: any, formatPattern: string, options?: any): string {
-  if (!dateVal) return "";
-  try {
-    const d = typeof dateVal === "number" || typeof dateVal === "string" ? new Date(dateVal) : dateVal;
-    if (!isValid(d)) return "";
-    return format(d, formatPattern, options);
-  } catch {
-    return "";
-  }
+  return formatSafeDate(dateVal, formatPattern, options);
 }
 
 function formatScheduledTime(dateVal: any): string {

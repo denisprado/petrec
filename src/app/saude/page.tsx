@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { format, differenceInCalendarDays } from "date-fns";
 import { ptBR } from "date-fns/locale";
+import { formatSafeDate, parseSafeDate } from "@/lib/dateUtils";
 
 export default function SaudePage() {
   const { activePetId, setActivePetId, pets, currentUser, refreshTrigger, triggerRefresh, permissions } = useApp();
@@ -162,11 +163,7 @@ export default function SaudePage() {
   const openEditWeightModal = (rec: any) => {
     setEditingWeightId(rec.id);
     setWeightValue(String(rec.weight ?? ""));
-    try {
-      setWeightDate(rec.date ? format(new Date(rec.date), "yyyy-MM-dd") : "");
-    } catch {
-      setWeightDate("");
-    }
+    setWeightDate(formatSafeDate(rec.date, "yyyy-MM-dd"));
     setWeightNotes(rec.notes || "");
     setShowWeightModal(true);
   };
@@ -930,8 +927,9 @@ export default function SaudePage() {
               <p className="text-xs text-slate-400 py-3 text-center">Nenhuma vacina registrada.</p>
             ) : (
               data.vaccines.map((v: any) => {
-                const daysUntil = v.nextDueDate
-                  ? differenceInCalendarDays(new Date(v.nextDueDate), new Date())
+                const parsedDue = parseSafeDate(v.nextDueDate);
+                const daysUntil = parsedDue
+                  ? differenceInCalendarDays(parsedDue, new Date())
                   : null;
                 const isUpcoming = daysUntil !== null && daysUntil >= 0 && daysUntil <= 30;
                 const isOverdue = daysUntil !== null && daysUntil < 0;
@@ -981,11 +979,11 @@ export default function SaudePage() {
                     <div className="grid grid-cols-2 text-xs text-slate-600 gap-2">
                       <div>
                         <span className="text-slate-400 text-[11px] block">Aplicação:</span>
-                        {format(new Date(v.applicationDate), "dd/MM/yyyy")}
+                        {formatSafeDate(v.applicationDate, "dd/MM/yyyy") || "Não informado"}
                       </div>
                       <div>
                         <span className="text-slate-400 text-[11px] block">Próximo Reforço:</span>
-                        {v.nextDueDate ? format(new Date(v.nextDueDate), "dd/MM/yyyy") : "Não informado"}
+                        {v.nextDueDate ? formatSafeDate(v.nextDueDate, "dd/MM/yyyy") : "Não informado"}
                       </div>
                     </div>
 
@@ -1030,7 +1028,7 @@ export default function SaudePage() {
                     <div className="flex items-start gap-2">
                       <div className="text-right">
                         <div className="text-xs font-bold text-slate-900">
-                          {format(new Date(a.date), "dd/MM/yyyy")}
+                          {formatSafeDate(a.date, "dd/MM/yyyy")}
                         </div>
                         {a.time && (
                           <div className="text-[11px] text-slate-500 flex items-center gap-1 justify-end">
@@ -1132,7 +1130,7 @@ export default function SaudePage() {
               )}
               <div className="text-xl font-black text-slate-900">{rec.weight} kg</div>
               <div className="text-[11px] text-slate-500 font-medium">
-                {format(new Date(rec.date), "dd/MM/yyyy")}
+                {formatSafeDate(rec.date, "dd/MM/yyyy")}
               </div>
               {rec.notes && (
                 <div className="text-[10px] text-slate-500 truncate" title={rec.notes}>
