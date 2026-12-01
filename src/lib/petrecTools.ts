@@ -864,7 +864,9 @@ export function buildTodayOverview(
     }))
     .sort((a, b) => a.time.localeCompare(b.time));
 
-  const pendingDoses = doses.filter((d) => d.status === "pending");
+  const pendingDoses = doses.filter(
+    (d) => d.status !== "administered" && d.status !== "skipped"
+  );
   const administeredDoses = doses.filter((d) => d.status === "administered");
   const skippedDoses = doses.filter((d) => d.status === "skipped");
 

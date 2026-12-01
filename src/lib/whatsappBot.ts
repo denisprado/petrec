@@ -64,14 +64,36 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function getUniquePetAliases(pet: any, allPets: any[]): string[] {
+  const fullName = normalizeForMatch(pet?.name || "");
+  if (!fullName || fullName.length < 2) return [];
+  const aliases = [fullName];
+
+  // Também aceita o primeiro nome (ex: "Tonico" para "Tonico Veludo Baguera") quando não houver colisão com outro pet
+  const firstToken = fullName.split(/\s+/)[0];
+  if (firstToken && firstToken.length >= 3 && firstToken !== fullName) {
+    const collides = allPets.some((other) => {
+      if (String(other._id) === String(pet._id)) return false;
+      const otherFull = normalizeForMatch(other?.name || "");
+      const otherFirst = otherFull.split(/\s+/)[0];
+      return otherFull === firstToken || otherFirst === firstToken;
+    });
+    if (!collides) {
+      aliases.push(firstToken);
+    }
+  }
+  return aliases;
+}
+
 function findPetMentionedInText(text: string, pets: any[]): any | undefined {
   const normText = normalizeForMatch(text);
   for (const pet of pets) {
-    const normName = normalizeForMatch(pet.name || "");
-    if (!normName || normName.length < 2) continue;
-    const regex = new RegExp(`(^|\\b|\\s)${escapeRegex(normName)}($|\\b|\\s|[,.:!?])`, "i");
-    if (regex.test(normText)) {
-      return pet;
+    const aliases = getUniquePetAliases(pet, pets);
+    for (const alias of aliases) {
+      const regex = new RegExp(`(^|\\b|\\s)${escapeRegex(alias)}($|\\b|\\s|[,.:!?])`, "i");
+      if (regex.test(normText)) {
+        return pet;
+      }
     }
   }
   return undefined;
@@ -82,12 +104,19 @@ function findAllPetsMentionedInText(text: string, pets: any[]): any[] {
   const found: Array<{ pet: any; index: number }> = [];
 
   for (const pet of pets) {
-    const normName = normalizeForMatch(pet.name || "");
-    if (!normName || normName.length < 2) continue;
-    const regex = new RegExp(`(?:^|\\b|\\s)(${escapeRegex(normName)})(?:$|\\b|\\s|[,.:!?])`, "i");
-    const match = normText.match(regex);
-    if (match && match.index !== undefined) {
-      found.push({ pet, index: match.index });
+    const aliases = getUniquePetAliases(pet, pets);
+    let bestIdx = -1;
+    for (const alias of aliases) {
+      const regex = new RegExp(`(?:^|\\b|\\s)(${escapeRegex(alias)})(?:$|\\b|\\s|[,.:!?])`, "i");
+      const match = normText.match(regex);
+      if (match && match.index !== undefined) {
+        if (bestIdx === -1 || match.index < bestIdx) {
+          bestIdx = match.index;
+        }
+      }
+    }
+    if (bestIdx !== -1) {
+      found.push({ pet, index: bestIdx });
     }
   }
 
@@ -187,8 +216,26 @@ function parseFirstPetFromText(
   };
 }
 
-async function syncPetRoutineSafe(pet: any): Promise<void> {
+// Cache curto (60s) em memória para evitar rodar 2 mutations de sync a cada mensagem consecutiva do mesmo pet
+const recentRoutineSyncMap = new Map<string, number>();
+const ROUTINE_SYNC_COOLDOWN_MS = 60 * 1000;
+
+async function syncPetRoutineSafe(pet: any, force = false): Promise<void> {
   try {
+    const petKey = String(pet?._id || "");
+    const now = Date.now();
+    const lastSync = recentRoutineSyncMap.get(petKey) || 0;
+    if (!force && petKey && now - lastSync < ROUTINE_SYNC_COOLDOWN_MS) {
+      return;
+    }
+    if (petKey) {
+      recentRoutineSyncMap.set(petKey, now);
+      if (recentRoutineSyncMap.size > 200) {
+        const oldest = recentRoutineSyncMap.keys().next().value;
+        if (oldest) recentRoutineSyncMap.delete(oldest);
+      }
+    }
+
     const tasks: Promise<any>[] = [
       convex.mutation(api.medications.syncRoutineMedications, {
         petId: pet._id,
@@ -259,22 +306,28 @@ export async function processWhatsAppMessage(
     .filter(Boolean);
   const shouldNotify = actions.some((a) => NOTIFY_ACTIONS.has(a));
 
-  if (shouldNotify) {
-    const targets: Array<{ petId: string; summary: string }> =
-      tracker.multiNotifications && tracker.multiNotifications.length > 0
-        ? tracker.multiNotifications
-        : tracker.activePetId
-        ? [{ petId: tracker.activePetId, summary: result.replyText }]
-        : [];
+  // Executar notificações para outros tutores e checagem de estoque baixo em paralelo
+  const targets: Array<{ petId: string; summary: string }> = shouldNotify
+    ? tracker.multiNotifications && tracker.multiNotifications.length > 0
+      ? tracker.multiNotifications
+      : tracker.activePetId
+      ? [{ petId: tracker.activePetId, summary: result.replyText }]
+      : []
+    : [];
 
-    if (targets.length > 0) {
-      const uniqueRecipientsMap = new Map<string, { name: string; phone: string }>();
-      for (const target of targets) {
+  const alertPetIds = new Set<string>();
+  if (tracker.activePetId) alertPetIds.add(tracker.activePetId);
+  for (const m of tracker.multiNotifications || []) {
+    if (m.petId) alertPetIds.add(m.petId);
+  }
+
+  const [notifiedBatches, lowStockBatches] = await Promise.all([
+    Promise.all(
+      targets.map((target) => {
         const cleanSummary = target.summary
           .replace(/^🔄\s*_\(Pet em foco alternado para[^)]+\)_\s*/i, "")
           .trim();
-
-        const notified = await notifyPetMembersOnWhatsApp({
+        return notifyPetMembersOnWhatsApp({
           convex,
           petId: target.petId,
           actorUserId: tracker.actorUserId,
@@ -282,36 +335,37 @@ export async function processWhatsAppMessage(
           actionTaken: result.actionTaken,
           phoneIdOverride: params.metaPhoneNumberId,
         });
+      })
+    ),
+    Promise.all(
+      Array.from(alertPetIds).map((pid) =>
+        checkAndSendLowStockAlerts({
+          convex,
+          petId: pid,
+          phoneIdOverride: params.metaPhoneNumberId,
+        })
+      )
+    ),
+  ]);
 
-        for (const r of notified.recipients) {
-          uniqueRecipientsMap.set(r.phone.replace(/\D/g, ""), r);
-        }
+  if (notifiedBatches.length > 0) {
+    const uniqueRecipientsMap = new Map<string, { name: string; phone: string }>();
+    for (const notified of notifiedBatches) {
+      for (const r of notified.recipients) {
+        uniqueRecipientsMap.set(r.phone.replace(/\D/g, ""), r);
       }
-
-      const recipients = Array.from(uniqueRecipientsMap.values());
-      if (recipients.length > 0) {
-        result.notifiedRecipients = recipients;
-        result.replyText += `\n\n📣 _Notificação enviada no WhatsApp para: ${recipients
-          .map((r) => r.name.split(" ")[0])
-          .join(", ")}_`;
-      }
+    }
+    const recipients = Array.from(uniqueRecipientsMap.values());
+    if (recipients.length > 0) {
+      result.notifiedRecipients = recipients;
+      result.replyText += `\n\n📣 _Notificação enviada no WhatsApp para: ${recipients
+        .map((r) => r.name.split(" ")[0])
+        .join(", ")}_`;
     }
   }
 
-  // Verificar se algum item do pet entrou em estoque crítico/atenção e disparar alerta
-  const alertPetIds = new Set<string>();
-  if (tracker.activePetId) alertPetIds.add(tracker.activePetId);
-  for (const m of tracker.multiNotifications || []) {
-    if (m.petId) alertPetIds.add(m.petId);
-  }
-
   const triggeredAlerts: NonNullable<ProcessWhatsAppResult["lowStockAlerts"]> = [];
-  for (const pid of Array.from(alertPetIds)) {
-    const lowStockRes = await checkAndSendLowStockAlerts({
-      convex,
-      petId: pid,
-      phoneIdOverride: params.metaPhoneNumberId,
-    });
+  for (const lowStockRes of lowStockBatches) {
     if (lowStockRes.alertedCount > 0 && lowStockRes.alertText) {
       for (const it of lowStockRes.alertedItems) {
         triggeredAlerts.push({
@@ -1627,17 +1681,20 @@ async function executeWhatsAppMessage(
     };
   }
 
-  // 14. COMANDO 9 / Trocar Pet
-  if (
+  // 14. COMANDO 9 / Trocar Pet (inclui "trocar para Tonico", "mude de pet para o Tonico")
+  const isSwitchPetCmd =
     normalizedCmd === "9" ||
     normalizedCmd === "trocar pet" ||
     normalizedCmd === "mudar pet" ||
     normalizedCmd === "outro pet" ||
     normalizedCmd === "pets" ||
-    ((normalizedCmd.startsWith("trocar para ") || normalizedCmd.startsWith("mudar para ")) &&
+    (/^(?:trocar|troque|mudar|mude|alternar|alterne)(?:\s+de\s+pet|\s+o\s+pet|\s+pet)?\s+para\b/.test(
+      normalizedCmd
+    ) &&
       !/\bmodo\b/.test(normalizedCmd) &&
-      (mentionedPets.length > 0 || /\bpet\b/.test(normalizedCmd)))
-  ) {
+      (mentionedPets.length > 0 || /\bpet\b/.test(normalizedCmd)));
+
+  if (isSwitchPetCmd) {
     if (pets.length <= 1) {
       const code = currentPet.shareCode || `PET-${String(currentPet._id).slice(-6).toUpperCase()}`;
       return {
@@ -1656,7 +1713,9 @@ async function executeWhatsAppMessage(
     }
 
     if (
-      (normalizedCmd.startsWith("trocar para ") || normalizedCmd.startsWith("mudar para ")) &&
+      /^(?:trocar|troque|mudar|mude|alternar|alterne)(?:\s+de\s+pet|\s+o\s+pet|\s+pet)?\s+para\b/.test(
+        normalizedCmd
+      ) &&
       mentionedPets.length === 1
     ) {
       const targetPet = mentionedPets[0];
@@ -1677,6 +1736,7 @@ async function executeWhatsAppMessage(
           `Envie *0* para ver o menu de *${targetPet.name}* ou fale naturalmente!`,
         actionTaken: "pet_switched",
         currentState: "IDLE",
+        telemetry: { aiEngine: "shortcut" },
       };
     }
 
@@ -1713,21 +1773,27 @@ async function executeWhatsAppMessage(
     };
   }
 
-  // 15. Interpretação Conversacional LLM-First (Gemini 4 Hydrogen + Agent Loop Multi-Step + Memória Curta + Fallback NLU)
-  let conversationHistory: ConversationHistoryTurn[] = [];
-  try {
-    const recent = await convex.query(api.whatsapp.getRecentConversation, {
-      userId: user._id,
-      limit: 12,
-    });
-    conversationHistory = (recent || []).map((m: any) => ({
-      role: m.role === "assistant" ? "assistant" : "user",
-      content: String(m.content || ""),
-      timestamp: m.timestamp,
-    }));
-  } catch (histErr) {
-    console.warn("[WhatsAppBot] Aviso ao carregar histórico recente:", histErr);
-  }
+  // 15. Interpretação Conversacional LLM-First (carrega histórico recente + snapshot do pet em paralelo!)
+  const [recentConversationResult, preloadedSnapshot] = await Promise.all([
+    convex
+      .query(api.whatsapp.getRecentConversation, {
+        userId: user._id,
+        limit: 8,
+      })
+      .catch((histErr) => {
+        console.warn("[WhatsAppBot] Aviso ao carregar histórico recente:", histErr);
+        return [] as any[];
+      }),
+    buildPetContextSnapshot(convex, currentPet, pets),
+  ]);
+
+  const conversationHistory: ConversationHistoryTurn[] = (
+    recentConversationResult || []
+  ).map((m: any) => ({
+    role: m.role === "assistant" ? "assistant" : "user",
+    content: String(m.content || ""),
+    timestamp: m.timestamp,
+  }));
 
   const aiResult = await processNaturalLanguageWithAI({
     convex,
@@ -1736,6 +1802,7 @@ async function executeWhatsAppMessage(
     allPets: pets,
     userId: user._id,
     conversationHistory,
+    preloadedSnapshot,
     mediaType,
     mediaBase64,
     mediaMimeType,

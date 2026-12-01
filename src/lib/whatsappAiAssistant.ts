@@ -22,7 +22,11 @@ import {
   toGeminiFunctionTools,
 } from "./petrecTools";
 
-export const AI_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
+export const AI_TEXT_MODEL_NAME =
+  process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+export const AI_MULTIMODAL_MODEL_NAME =
+  process.env.GEMINI_MULTIMODAL_MODEL || "gemini-4-hydrogen";
+export const AI_MODEL_NAME = AI_TEXT_MODEL_NAME;
 
 export interface ConversationHistoryTurn {
   role: "user" | "assistant";
@@ -1667,8 +1671,8 @@ function buildSystemInstruction(snapshot: PetContextSnapshot): string {
     `COMPROMISSOS / CONSULTAS:\n${apptsSummary}\n\n` +
     `LISTA DE COMPRAS PENDENTE:\n${pendingShop || "Vazia"}\n\n` +
     `=== COMO VOCÊ DEVE AGIR E CONVERSAR ===\n` +
-    `1. SEJA CONVERSACIONAL E ÚTIL: Nunca responda "não entendi" ou "não encontrei ação exata" quando puder inferir uma resposta útil ou fazer uma pergunta curta de esclarecimento.\n` +
-    `2. PERGUNTAS ABERTAS (ex: "O que tem para hoje?", "Como está o ${pet.name}?", "Tem algo acabando?", "O que falta fazer?"): Chame 'get_today_overview' (ou 'get_inventory_status' / 'get_health_summary'), leia os dados reais retornados e responda de forma natural, clara e proativa — resumindo o que realmente importa e oferecendo o próximo passo lógico (ex: "Quer que eu já marque alguma dose como dada?").\n` +
+    `1. SEJA CONVERSACIONAL, RÁPIDO E ÚTIL: Nunca responda "não entendi" ou "não encontrei ação exata" quando puder inferir uma resposta útil ou fazer uma pergunta curta de esclarecimento.\n` +
+    `2. RESPOSTA DIRETA EM 1 TURNO PARA LEITURAS SIMPLES: Os dados acima (pets, peso, medicamentos, doses de hoje, estoque, vacinas, compromissos e lista de compras) já estão atualizados! Para perguntas informativas (ex: "Qual o peso?", "O que tem para hoje?", "Quais são os meus pets?", "Como está o estoque de X?"), RESPONDA DIRETAMENTE EM TEXTO no primeiro turno sem chamar ferramentas extras — só chame 'get_health_summary' se precisarem de notas clínicas completas, 'list_purchases' para gastos em R$, ou após chamar 'switch_active_pet'.\n` +
     `3. DIÁLOGO COM MEMÓRIA: Use o histórico recente da conversa! Se você acabou de perguntar algo (ex: qual dosagem ou qual item), interprete respostas curtas como "o de 200", "sim", "o segundo", "pode marcar" no contexto do turno anterior.\n` +
     `4. AMBIGUIDADE E SEGURANÇA EM ESCRITAS:\n` +
     `   - Se o tutor mencionar um remédio que tem duas dosagens cadastradas sem especificar qual (ex: Syntroid 50mcg vs Levotiroxina Sódica 200mcg), PERGUNTE antes de alterar, a menos que o tutor já tenha especificado a dosagem.\n` +
@@ -1679,7 +1683,7 @@ function buildSystemInstruction(snapshot: PetContextSnapshot): string {
     `   - Compras com embalagens (ex: "3 caixas de syntroid 200mcg com 30 comprimidos cada"): calcule o total (3 × 30 = 90 comprimidos), inclua a dosagem em itemName ('Syntroid 200mcg') e passe o texto original em notes.\n` +
     `   - Sinônimos comuns: Syntroid/Puran/Euthyrox = Levotiroxina Sódica; Ursacol = Ácido Ursodesoxicólico; Retemic = Oxibutinina.\n` +
     `   - Novo pet/animal (ex: "Cadastre o Serelepe, meu saruê") -> SEMPRE 'create_pet', nunca remédio ou estoque.\n` +
-    `   - Se o tutor perguntar sobre OUTRO pet da lista acima, chame 'switch_active_pet' primeiro e depois responda sobre esse pet.\n` +
+    `   - Se o tutor perguntar ou pedir ação para OUTRO pet da lista acima, chame 'switch_active_pet' primeiro e depois responda ou execute a ação para esse pet.\n` +
     `   - Sintomas/observações de saúde (ex: "está com incontinência", "vomitou hoje") -> chame 'record_clinical_note'.\n` +
     `6. ESTILO PARA WHATSAPP: Português brasileiro natural, simpático e conciso. Use *negrito* com moderação, listas curtas quando houver vários itens e finalize com uma pergunta ou sugestão útil quando fizer sentido.`
   );
@@ -5127,7 +5131,7 @@ export function buildContextualFallbackReply(
 ): string {
   const petName = snapshot.pet.name;
   const pendingDoses = (snapshot.administrationsToday || []).filter(
-    (a) => a.status === "pending"
+    (a) => a.status !== "administered" && a.status !== "skipped"
   );
   const lowStock = (snapshot.inventory || []).filter(
     (i) => i.forecast.status !== "OK"
@@ -5189,17 +5193,23 @@ function extractTextFromInteraction(interaction: any): string {
 }
 
 const MAX_AGENT_LOOP_STEPS = 4;
-const GEMINI_STEP_TIMEOUT_MS = 18000;
+const GEMINI_TEXT_STEP_TIMEOUT_MS = 10000;
+const GEMINI_MULTIMODAL_STEP_TIMEOUT_MS = 18000;
 
 /**
  * Executa o Agent Loop conversacional multi-step via Gemini Interactions API:
- * - Envia histórico recente (memória curta) + entrada atual (texto/áudio/imagem)
+ * - Texto rápido: gemini-3.5-flash-lite com thinking_level: "minimal" (~0.5s–2s)
+ * - Áudio / Foto: gemini-4-hydrogen com thinking_level: "low"
+ * - Envia histórico recente (memória curta) + entrada atual
  * - Se o modelo pedir ferramentas (function_call), executa contra o Convex via executePetRecTool
- * - Devolve os resultados estruturados (function_result) para o modelo sintetizar uma resposta natural
+ * - Evita 2o round-trip desnecessário em desambiguação interativa ou troca simples de pet
  */
 async function runGeminiAgentLoop(params: {
   client: InteractionsClientLike;
   convex: ConvexHttpClient;
+  modelName: string;
+  thinkingLevel: "minimal" | "low";
+  stepTimeoutMs: number;
   messageText: string;
   initialSnapshot: PetContextSnapshot;
   userId: any;
@@ -5223,6 +5233,9 @@ async function runGeminiAgentLoop(params: {
   const {
     client,
     convex,
+    modelName,
+    thinkingLevel,
+    stepTimeoutMs,
     messageText,
     userId,
     conversationHistory = [],
@@ -5273,9 +5286,9 @@ async function runGeminiAgentLoop(params: {
     });
   }
 
-  // Montar histórico conversacional recente como passos da Interactions API
+  // Montar histórico conversacional recente (últimos 8 turnos para manter baixa latência)
   const initialSteps: any[] = [];
-  for (const turn of conversationHistory.slice(-12)) {
+  for (const turn of conversationHistory.slice(-8)) {
     const cleanContent = (turn.content || "").trim();
     if (!cleanContent) continue;
     initialSteps.push({
@@ -5295,10 +5308,14 @@ async function runGeminiAgentLoop(params: {
   try {
     for (let stepIdx = 0; stepIdx < MAX_AGENT_LOOP_STEPS; stepIdx++) {
       const requestPayload: Record<string, any> = {
-        model: AI_MODEL_NAME,
+        model: modelName,
         system_instruction: buildSystemInstruction(activeSnapshot),
         input: currentInput,
         tools: ASSISTANT_TOOLS,
+        generation_config: {
+          thinking_level: thinkingLevel,
+          max_output_tokens: 700,
+        },
         store: true,
       };
       if (previousInteractionId) {
@@ -5308,8 +5325,8 @@ async function runGeminiAgentLoop(params: {
       const interactionPromise = client.interactions.create(requestPayload);
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(
-          () => reject(new Error(`Gemini interactions timeout (${GEMINI_STEP_TIMEOUT_MS}ms)`)),
-          GEMINI_STEP_TIMEOUT_MS
+          () => reject(new Error(`Gemini interactions timeout (${stepTimeoutMs}ms)`)),
+          stepTimeoutMs
         )
       );
       const interaction = await Promise.race([interactionPromise, timeoutPromise]);
@@ -5337,6 +5354,7 @@ async function runGeminiAgentLoop(params: {
       const functionResultSteps: any[] = [];
       let needsSnapshotRefresh = false;
       let switchedToPetObj: any = null;
+      let triggeredDisambiguation = false;
 
       for (let callIdx = 0; callIdx < functionCalls.length; callIdx++) {
         const call = functionCalls[callIdx];
@@ -5376,6 +5394,7 @@ async function runGeminiAgentLoop(params: {
         if (execResult.nextState && execResult.nextState !== "IDLE") {
           nextState = execResult.nextState;
           pendingActionPayload = execResult.pendingActionPayload;
+          triggeredDisambiguation = true;
         }
         if (execResult.newActivePetId) {
           newActivePetId = execResult.newActivePetId;
@@ -5412,7 +5431,29 @@ async function runGeminiAgentLoop(params: {
         });
       }
 
-      // Se houve desambiguação interativa (ex: 1️⃣ / 2️⃣), garantir que o estado fique preservado
+      // Fast-return imediato para evitar 2o round-trip desnecessário em:
+      // 1) Desambiguação interativa (ex: 1️⃣ / 2️⃣ já formatada)
+      // 2) Pedido puro de troca de pet ("Trocar para Tonico" / "Mude de pet para Tonico")
+      const cleanUserText = normalizeText(messageText);
+      const isPureSwitchPetRequest =
+        functionCalls.length === 1 &&
+        functionCalls[0]?.name === "switch_active_pet" &&
+        !cleanUserText.includes("?") &&
+        cleanUserText.split(" ").length <= 7;
+
+      if (triggeredDisambiguation || isPureSwitchPetRequest) {
+        return {
+          handled: true,
+          replyText: toolFallbackSummaries.join("\n\n"),
+          actionTaken: actions.length > 0 ? actions.join(",") : undefined,
+          nextState,
+          pendingActionPayload,
+          newActivePetId,
+          toolsCalled,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+
       if (needsSnapshotRefresh) {
         try {
           const targetPet = switchedToPetObj || activeSnapshot.pet;
@@ -5455,8 +5496,6 @@ async function runGeminiAgentLoop(params: {
   } catch (aiErr: any) {
     const errMsg = aiErr?.message || String(aiErr);
     console.error("[WhatsApp AI Agent] Erro no Gemini Agent Loop:", errMsg);
-    // Se alguma ferramenta de escrita já foi executada com sucesso antes do erro na síntese final,
-    // devolver o resumo da ferramenta para não perder a confirmação ao usuário!
     if (toolFallbackSummaries.length > 0) {
       return {
         handled: true,
@@ -5482,10 +5521,10 @@ async function runGeminiAgentLoop(params: {
 }
 
 /**
- * Processa mensagens em linguagem natural (texto, áudio ou imagem) com arquitetura LLM-First:
- * 1. Tenta primeiro o Agent Loop conversacional multi-step (Gemini 4 Hydrogen + memória curta + tools).
- * 2. Se GEMINI_API_KEY não estiver configurada ou a API falhar, faz fallback transparente
- *    para o motor determinístico contextual (interpretWithContextualNlu) registrando telemetria real.
+ * Processa mensagens em linguagem natural (texto, áudio ou imagem) com arquitetura LLM-First otimizada:
+ * 1. Texto -> gemini-3.5-flash-lite (thinking_level: "minimal") para respostas em ~1-2s.
+ * 2. Áudio/Imagem -> gemini-4-hydrogen (thinking_level: "low") para máxima precisão multimodal.
+ * 3. Fallback determinístico transparente se GEMINI_API_KEY estiver ausente ou houver erro transitório.
  */
 export async function processNaturalLanguageWithAI(params: {
   convex: ConvexHttpClient;
@@ -5494,6 +5533,7 @@ export async function processNaturalLanguageWithAI(params: {
   allPets: any[];
   userId: any;
   conversationHistory?: ConversationHistoryTurn[];
+  preloadedSnapshot?: PetContextSnapshot;
   mediaType?: "audio" | "image";
   mediaBase64?: string;
   mediaMimeType?: string;
@@ -5506,12 +5546,14 @@ export async function processNaturalLanguageWithAI(params: {
     allPets,
     userId,
     conversationHistory,
+    preloadedSnapshot,
     mediaType,
     mediaBase64,
     mediaMimeType,
     interactionsClient,
   } = params;
-  const snapshot = await buildPetContextSnapshot(convex, currentPet, allPets);
+  const snapshot =
+    preloadedSnapshot || (await buildPetContextSnapshot(convex, currentPet, allPets));
 
   const normalizedPlaceholder = normalizeText(messageText);
   const hasMeaningfulCaption =
@@ -5526,6 +5568,13 @@ export async function processNaturalLanguageWithAI(params: {
       ? "📸 *Imagem analisada:*\n\n"
       : "";
 
+  const isMultimodal = Boolean(mediaType && mediaBase64);
+  const selectedModel = isMultimodal ? AI_MULTIMODAL_MODEL_NAME : AI_TEXT_MODEL_NAME;
+  const thinkingLevel: "minimal" | "low" = isMultimodal ? "low" : "minimal";
+  const stepTimeoutMs = isMultimodal
+    ? GEMINI_MULTIMODAL_STEP_TIMEOUT_MS
+    : GEMINI_TEXT_STEP_TIMEOUT_MS;
+
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   const client: InteractionsClientLike | null =
     interactionsClient || (apiKey ? new GoogleGenAI({ apiKey }) : null);
@@ -5537,6 +5586,9 @@ export async function processNaturalLanguageWithAI(params: {
     const agentRes = await runGeminiAgentLoop({
       client,
       convex,
+      modelName: selectedModel,
+      thinkingLevel,
+      stepTimeoutMs,
       messageText,
       initialSnapshot: snapshot,
       userId,
@@ -5558,7 +5610,7 @@ export async function processNaturalLanguageWithAI(params: {
         usedGemini: true,
         telemetry: {
           aiEngine: "gemini",
-          aiModel: AI_MODEL_NAME,
+          aiModel: selectedModel,
           toolsCalled: agentRes.toolsCalled,
           aiLatencyMs: agentRes.latencyMs,
           aiError: agentRes.error,
@@ -5583,7 +5635,7 @@ export async function processNaturalLanguageWithAI(params: {
           : nluRes.replyText,
         telemetry: {
           aiEngine: "nlu_fallback",
-          aiModel: client ? AI_MODEL_NAME : undefined,
+          aiModel: client ? selectedModel : undefined,
           toolsCalled: nluRes.telemetry?.toolsCalled,
           aiLatencyMs: Date.now() - nluStart,
           aiError,
@@ -5617,7 +5669,7 @@ export async function processNaturalLanguageWithAI(params: {
     usedGemini: false,
     telemetry: {
       aiEngine: "fallback",
-      aiModel: client ? AI_MODEL_NAME : undefined,
+      aiModel: client ? selectedModel : undefined,
       aiError,
     },
   };
