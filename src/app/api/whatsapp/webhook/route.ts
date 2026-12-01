@@ -199,7 +199,7 @@ export async function POST(request: Request) {
                 );
               }
 
-              // Atualizar no histórico de logs do Convex com a resposta final
+              // Atualizar no histórico de logs do Convex com a resposta final e telemetria de IA
               try {
                 await convex.mutation(api.whatsapp.logWebhookEvent, {
                   logId: claimedLogId,
@@ -209,6 +209,11 @@ export async function POST(request: Request) {
                   replyText: botResult.replyText,
                   status: sendStatus,
                   metaError: sendError,
+                  aiEngine: botResult.telemetry?.aiEngine || "shortcut",
+                  aiModel: botResult.telemetry?.aiModel,
+                  toolsCalled: botResult.telemetry?.toolsCalled,
+                  aiLatencyMs: botResult.telemetry?.aiLatencyMs,
+                  aiError: botResult.telemetry?.aiError,
                 });
               } catch (logErr) {
                 console.error("[WhatsApp Webhook] Falha ao gravar log no Convex:", logErr);

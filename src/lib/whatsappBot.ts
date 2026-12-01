@@ -1,12 +1,16 @@
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../convex/_generated/api";
 import {
+  AiTelemetry,
   buildPetContextSnapshot,
+  ConversationHistoryTurn,
   executeAssistantToolCall,
+  InteractionsClientLike,
   parsePetCreationFromText,
   PendingItemCandidate,
   processNaturalLanguageWithAI,
 } from "./whatsappAiAssistant";
+import { buildTodayOverview } from "./petrecTools";
 import { calculateStockForecast } from "./stockCalculation";
 import {
   checkAndSendLowStockAlerts,
@@ -211,6 +215,7 @@ export interface ProcessWhatsAppParams {
   mediaBase64?: string;
   mediaMimeType?: string;
   metaPhoneNumberId?: string;
+  interactionsClient?: InteractionsClientLike;
 }
 
 export interface ProcessWhatsAppResult {
@@ -221,6 +226,7 @@ export interface ProcessWhatsAppResult {
   userName?: string;
   actionTaken?: string;
   currentState: string;
+  telemetry?: AiTelemetry;
   notifiedRecipients?: Array<{ name: string; phone: string }>;
   lowStockAlerts?: Array<{
     id: string;
@@ -322,6 +328,27 @@ export async function processWhatsAppMessage(
 
   if (triggeredAlerts.length > 0) {
     result.lowStockAlerts = triggeredAlerts;
+  }
+
+  // Persistir turno na memória curta conversacional do Convex (para diálogos multi-turno)
+  if (
+    result.userFound &&
+    tracker.actorUserId &&
+    result.actionTaken !== "conversation_cleared" &&
+    (params.messageText || "").trim() &&
+    result.replyText.trim()
+  ) {
+    try {
+      await convex.mutation(api.whatsapp.appendConversationTurn, {
+        userId: tracker.actorUserId as any,
+        petId: tracker.activePetId as any,
+        userMessage: (params.messageText || "").trim(),
+        assistantReply: result.replyText.trim(),
+        toolsCalled: result.telemetry?.toolsCalled,
+      });
+    } catch (memErr) {
+      console.warn("[WhatsAppBot] Aviso ao salvar turno na memória conversacional:", memErr);
+    }
   }
 
   return result;
@@ -1159,6 +1186,38 @@ async function executeWhatsAppMessage(
     }
   }
 
+  // 4b. Limpar memória conversacional recente
+  if (
+    normalizedCmd === "limpar conversa" ||
+    normalizedCmd === "resetar conversa" ||
+    normalizedCmd === "nova conversa" ||
+    normalizedCmd === "esquecer conversa"
+  ) {
+    try {
+      await convex.mutation(api.whatsapp.clearConversation, {
+        userId: user._id,
+      });
+    } catch (clearErr) {
+      console.warn("[WhatsAppBot] Aviso ao limpar conversa:", clearErr);
+    }
+    await convex.mutation(api.whatsapp.updateSession, {
+      userId: user._id,
+      currentPetId: currentPet._id,
+      state: "IDLE",
+    });
+
+    return {
+      success: true,
+      senderPhone: cleanPhone,
+      userFound: true,
+      userName: user.name,
+      replyText: `🧹 Prontinho! Limpei o histórico recente da nossa conversa. Como posso te ajudar com *${currentPet.name}* agora?`,
+      actionTaken: "conversation_cleared",
+      currentState: "IDLE",
+      telemetry: { aiEngine: "shortcut" },
+    };
+  }
+
   // 5. COMANDO 0 / Menu
   if (
     normalizedCmd === "0" ||
@@ -1227,43 +1286,21 @@ async function executeWhatsAppMessage(
     normalizedCmd === "hoje" ||
     normalizedCmd === "tarefas"
   ) {
-    const todayAdms = await convex.query(
-      api.medications.getAdministrationsToday,
-      {
-        petId: currentPet._id,
-      }
-    );
-
-    let reply = `📅 *Agenda de Hoje — ${currentPet.name}:*\n\n`;
-    if (!todayAdms || todayAdms.length === 0) {
-      reply += "Nenhum medicamento pendente para hoje! Tudo em dia. ✨";
-    } else {
-      for (const a of todayAdms) {
-        const timeMatch = (a.scheduledAt || "").match(/T(\d{2}:\d{2})/);
-        const timeStr = timeMatch ? timeMatch[1] : "--:--";
-        const statusIcon =
-          a.status === "administered"
-            ? "✅"
-            : a.status === "skipped"
-            ? "❌"
-            : "⏰";
-        const statusLabel =
-          a.status === "administered"
-            ? "Administrado"
-            : a.status === "skipped"
-            ? "Pulado (estornado)"
-            : "Agendado";
-        reply += `${statusIcon} *${a.medication?.name || "Medicamento"}* às ${timeStr} (${a.quantity} dose)\n   Status: ${statusLabel}\n`;
-      }
-    }
+    const snap = await buildPetContextSnapshot(convex, currentPet, pets);
+    const overview = buildTodayOverview(snap);
 
     return {
       success: true,
       senderPhone: cleanPhone,
       userFound: true,
       userName: user.name,
-      replyText: reply,
+      replyText: overview.humanSummary,
+      actionTaken: overview.actionTaken,
       currentState: "IDLE",
+      telemetry: {
+        aiEngine: "shortcut",
+        toolsCalled: ["get_today_overview"],
+      },
     };
   }
 
@@ -1676,22 +1713,42 @@ async function executeWhatsAppMessage(
     };
   }
 
-  // 15. Interpretação com IA (Gemini 3.8 Flash + Tool Calling + NLU Contextual + Áudio/Fotos)
+  // 15. Interpretação Conversacional LLM-First (Gemini 4 Hydrogen + Agent Loop Multi-Step + Memória Curta + Fallback NLU)
+  let conversationHistory: ConversationHistoryTurn[] = [];
+  try {
+    const recent = await convex.query(api.whatsapp.getRecentConversation, {
+      userId: user._id,
+      limit: 12,
+    });
+    conversationHistory = (recent || []).map((m: any) => ({
+      role: m.role === "assistant" ? "assistant" : "user",
+      content: String(m.content || ""),
+      timestamp: m.timestamp,
+    }));
+  } catch (histErr) {
+    console.warn("[WhatsAppBot] Aviso ao carregar histórico recente:", histErr);
+  }
+
   const aiResult = await processNaturalLanguageWithAI({
     convex,
     messageText: text,
     currentPet,
     allPets: pets,
     userId: user._id,
+    conversationHistory,
     mediaType,
     mediaBase64,
     mediaMimeType,
+    interactionsClient: params.interactionsClient,
   });
 
   if (aiResult.handled) {
     if (aiResult.actionTaken === "pet_deleted") {
       tracker.activePetId = aiResult.newActivePetId;
-    } else if (aiResult.actionTaken === "pet_created" && aiResult.newActivePetId) {
+    } else if (
+      (aiResult.actionTaken === "pet_created" || aiResult.newActivePetId) &&
+      aiResult.newActivePetId
+    ) {
       tracker.activePetId = aiResult.newActivePetId;
     }
 
@@ -1705,7 +1762,9 @@ async function executeWhatsAppMessage(
     }
 
     const skipSwitchPrefix =
-      aiResult.actionTaken === "pet_created" || aiResult.actionTaken === "pet_deleted";
+      aiResult.actionTaken === "pet_created" ||
+      aiResult.actionTaken === "pet_deleted" ||
+      aiResult.actionTaken === "pet_switched";
 
     return {
       success: true,
@@ -1715,25 +1774,21 @@ async function executeWhatsAppMessage(
       replyText: `${skipSwitchPrefix ? "" : autoSwitchNotice}${aiResult.replyText}`,
       actionTaken: aiResult.actionTaken,
       currentState: aiResult.nextState,
+      telemetry: aiResult.telemetry,
     };
   }
 
-  // 16. Fallback amigável
+  // 16. Fallback amigável e contextualizado
   return {
     success: true,
     senderPhone: cleanPhone,
     userFound: true,
     userName: user.name,
-    replyText:
-      `${autoSwitchNotice}🐾 Não identifiquei uma ação exata para *${currentPet.name}*, mas você pode tentar:\n\n` +
-      `• _"O ${currentPet.name} deixou metade do pote hoje cedo"_\n` +
-      `• _"Não consegui dar o comprimido das 8h"_\n` +
-      `• _"Comprei um saco de 15kg de ração"_\n` +
-      `• _"Pesei o balde e tem 4,2kg de ração"_\n` +
-      `• _"Anota aí que ele teve diarreia hoje"_\n` +
-      `• _"Quando a ração vai acabar?"_\n` +
-      `• Ou enviar um *áudio* ou *foto de receita / vacina*!\n\n` +
-      `Ou envie *0* para abrir o menu numérico.`,
+    replyText: `${autoSwitchNotice}${
+      aiResult.replyText ||
+      `🐾 Não tenho certeza do que você precisou para *${currentPet.name}* — pode me dizer com outras palavras ou enviar *"O que tem para hoje?"* ou *0* para o menu?`
+    }`,
     currentState: "IDLE",
+    telemetry: aiResult.telemetry || { aiEngine: "fallback" },
   };
 }

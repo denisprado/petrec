@@ -13,8 +13,36 @@ import {
   parseNotificationCategoriesFromText,
   resolveNotificationPreferences,
 } from "./notificationPreferences";
+import {
+  buildHealthSummaryResult,
+  buildInventoryStatusResult,
+  buildTodayOverview,
+  PETREC_TOOL_KIND_MAP,
+  PetRecToolExecutionResult,
+  toGeminiFunctionTools,
+} from "./petrecTools";
 
-export const AI_MODEL_NAME = "gemini-3.8-flash";
+export const AI_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
+
+export interface ConversationHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+  timestamp?: number;
+}
+
+export interface AiTelemetry {
+  aiEngine: "gemini" | "shortcut" | "nlu_fallback" | "fallback";
+  aiModel?: string;
+  toolsCalled?: string[];
+  aiLatencyMs?: number;
+  aiError?: string;
+}
+
+export interface InteractionsClientLike {
+  interactions: {
+    create: (params: any) => Promise<any>;
+  };
+}
 
 export interface InventoryWithForecast {
   _id: any;
@@ -52,6 +80,7 @@ export interface AiAssistantResult {
   pendingActionPayload?: string;
   newActivePetId?: string;
   usedGemini: boolean;
+  telemetry?: AiTelemetry;
 }
 
 interface PendingMedCandidate {
@@ -1522,616 +1551,25 @@ export async function buildPetContextSnapshot(
 
 /**
  * Declaração das ferramentas expostas ao modelo Gemini via Interactions API.
+ * Fonte única de verdade em src/lib/petrecTools.ts (pronta para MCP na Fase 2).
  */
-const ASSISTANT_TOOLS = [
-  {
-    type: "function" as const,
-    name: "record_feeding_exception",
-    description:
-      "Registra que o pet NÃO comeu toda ou parte da ração (jejum, sobrou comida no pote, deixou metade, não quis jantar). Preserva ou estorna a quantidade não consumida no estoque.",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: {
-          type: "string",
-          description: "Nome do item de ração/alimento se especificado pelo tutor.",
-        },
-        quantityNotConsumedGrams: {
-          type: "number",
-          description: "Quantidade exata em gramas que NÃO foi consumida (ex: 150).",
-        },
-        fractionOfMealNotConsumed: {
-          type: "number",
-          description:
-            "Fração da refeição não consumida se não houver gramas exatas (ex: 0.5 para metade do pote, 1 para uma refeição inteira não comida, 2 para jejum do dia inteiro).",
-        },
-        reason: {
-          type: "string",
-          description: "Motivo resumido da exceção (ex: 'Deixou metade do pote pela manhã').",
-        },
-      },
-      required: ["reason"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "record_feeding_consumption",
-    description:
-      "Registra consumo manual de ração/alimento quando o tutor informa quanto deu ou que o pet comeu.",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: { type: "string", description: "Nome da ração se especificado." },
-        quantityGrams: { type: "number", description: "Quantidade dada em gramas." },
-        notes: { type: "string", description: "Observação opcional." },
-      },
-      required: ["quantityGrams"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "update_medication_dose",
-    description:
-      "Atualiza o status de uma dose de medicamento de hoje: marca como 'skipped' (quando NÃO deu, pulou, cuspiu ou vomitou) ou 'administered' (quando administrou).",
-    parameters: {
-      type: "object",
-      properties: {
-        medicationName: {
-          type: "string",
-          description: "Nome do medicamento mencionado pelo tutor, se houver.",
-        },
-        scheduledTimeHint: {
-          type: "string",
-          description: "Horário aproximado ou período da dose mencionada (ex: '08:00', '8h', 'manhã', 'noite').",
-        },
-        status: {
-          type: "string",
-          enum: ["administered", "skipped"],
-          description: "Use 'skipped' se não deu, pulou, cuspiu ou vomitou; 'administered' se aplicou.",
-        },
-        reason: {
-          type: "string",
-          description: "Motivo ou detalhe informado pelo tutor (ex: 'Pet cuspiu o comprimido').",
-        },
-      },
-      required: ["status"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "record_purchase",
-    description:
-      "Registra compra ou reposição de estoque de ração, medicamento ou outro item, com suporte opcional a valor total e loja/fornecedor (ex: 'comprei 15kg de ração por R$ 250 na Cobasi').",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: {
-          type: "string",
-          description: "Nome do produto comprado (ex: 'ração', 'Apoquel').",
-        },
-        quantity: {
-          type: "number",
-          description: "Quantidade numérica comprada na unidade informada.",
-        },
-        unit: {
-          type: "string",
-          description: "Unidade mencionada pelo tutor (ex: 'kg', 'g', 'comprimidos', 'unidades', 'ml').",
-        },
-        totalPrice: {
-          type: "number",
-          description: "Valor total pago em reais (opcional, ex: 250).",
-        },
-        unitPrice: {
-          type: "number",
-          description: "Valor unitário pago em reais (opcional).",
-        },
-        supplier: {
-          type: "string",
-          description: "Loja, clínica ou fornecedor onde comprou (opcional, ex: 'Cobasi', 'Petz').",
-        },
-        notes: {
-          type: "string",
-          description: "Observações da compra.",
-        },
-      },
-      required: ["itemName", "quantity"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "adjust_stock",
-    description:
-      "Define a quantidade exata atual de um item após pesagem ou contagem física (ex: 'pesei o balde e tem 4,2kg', 'sobrou apenas 6 comprimidos na cartela').",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: {
-          type: "string",
-          description: "Nome ou categoria do item contado/pesado (ex: 'ração', 'Apoquel').",
-        },
-        newQuantity: {
-          type: "number",
-          description: "Nova quantidade total apurada na unidade informada.",
-        },
-        unit: {
-          type: "string",
-          description: "Unidade informada pelo tutor (ex: 'kg', 'g', 'comprimidos', 'unidades').",
-        },
-        notes: {
-          type: "string",
-          description: "Detalhe do ajuste físico.",
-        },
-      },
-      required: ["newQuantity"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "record_weight",
-    description: "Registra uma nova pesagem do pet em quilogramas (kg).",
-    parameters: {
-      type: "object",
-      properties: {
-        weightKg: { type: "number", description: "Peso em quilogramas." },
-        notes: { type: "string", description: "Observações opcionais." },
-      },
-      required: ["weightKg"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "record_clinical_note",
-    description:
-      "Salva uma nota de diário de sintomas, comportamento ou observação clínica no prontuário do pet (ex: diarreia, coceira na orelha, apatia, vômito sem relação com medicação).",
-    parameters: {
-      type: "object",
-      properties: {
-        content: {
-          type: "string",
-          description: "Descrição clara da observação clínica ou sintoma.",
-        },
-      },
-      required: ["content"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "record_vaccine",
-    description:
-      "Cadastra uma vacina, vermífugo ou antipulgas aplicado no pet (por texto, áudio ou foto da carteira de vacinação).",
-    parameters: {
-      type: "object",
-      properties: {
-        vaccineName: {
-          type: "string",
-          description: "Nome da vacina ou imunizante (ex: 'Vacina V10', 'Antirrábica', 'Vermífugo').",
-        },
-        applicationDate: {
-          type: "string",
-          description: "Data da aplicação em YYYY-MM-DD (padrão: hoje).",
-        },
-        nextDueDate: {
-          type: "string",
-          description: "Data do próximo reforço em YYYY-MM-DD, se informada.",
-        },
-        veterinarian: {
-          type: "string",
-          description: "Nome do veterinário/clínica, se constar.",
-        },
-        crmv: { type: "string", description: "CRMV se informado." },
-        batch: { type: "string", description: "Número do lote da vacina, se informado." },
-        notes: { type: "string", description: "Observações adicionais." },
-      },
-      required: ["vaccineName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "create_medication",
-    description:
-      "Cadastra um novo medicamento e seu cronograma de horários na rotina do pet (seja por receita em foto/áudio ou texto como 'Gengibre toma Sepurim 20mg e Retenic 5mg', chamando uma vez para cada medicamento).",
-    parameters: {
-      type: "object",
-      properties: {
-        name: {
-          type: "string",
-          description: "Nome do medicamento (ex: 'Apoquel', 'Sepurim', 'Retenic').",
-        },
-        dosage: {
-          type: "string",
-          description: "Concentração ou dosagem (ex: '20mg', '5mg', '5,4mg', '50mg/ml').",
-        },
-        unit: {
-          type: "string",
-          description: "Unidade posológica (ex: 'comprimidos', 'gotas', 'ml').",
-        },
-        times: {
-          type: "array",
-          items: { type: "string" },
-          description: "Horários diários no formato HH:mm (ex: ['08:00', '20:00']).",
-        },
-        quantityPerAdministration: {
-          type: "number",
-          description: "Quantidade por dose (padrão: 1).",
-        },
-        initialStockQuantity: {
-          type: "number",
-          description: "Quantidade inicial comprada/em estoque (padrão: 10).",
-        },
-        instructions: {
-          type: "string",
-          description: "Instruções ou observações da receita.",
-        },
-        veterinarian: {
-          type: "string",
-          description: "Veterinário prescritor, se houver.",
-        },
-      },
-      required: ["name"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "create_inventory_item",
-    description:
-      "Cadastra um novo item de ração, petisco ou higiene no estoque do pet mesmo sem compra inicial (ex: 'Cadastre Fresh Meat para o Tonico').",
-    parameters: {
-      type: "object",
-      properties: {
-        name: {
-          type: "string",
-          description: "Nome do produto ou ração (ex: 'Fresh Meat', 'Ração Premier').",
-        },
-        category: {
-          type: "string",
-          description: "Categoria: 'racao', 'petisco', 'higiene' ou 'outro'.",
-        },
-        unit: {
-          type: "string",
-          description: "Unidade padrão: 'g' para ração ou 'unidades'.",
-        },
-        initialQuantity: {
-          type: "number",
-          description: "Quantidade inicial em estoque na unidade definida (padrão: 0).",
-        },
-        notes: {
-          type: "string",
-          description: "Observação opcional.",
-        },
-      },
-      required: ["name"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "update_daily_consumption",
-    description:
-      "Configura ou altera o consumo diário padrão de uma ração/item no estoque (ex: 'O consumo diário de ração é 240g', 'O Gengibre come 240g por dia').",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: {
-          type: "string",
-          description: "Nome da ração se especificado.",
-        },
-        dailyQuantityGrams: {
-          type: "number",
-          description: "Quantidade consumida por dia em gramas.",
-        },
-      },
-      required: ["dailyQuantityGrams"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "create_pet",
-    description:
-      "Cadastra um novo pet/animal na conta do tutor (ex: 'Cadastre o Serelepe, meu saruê de estimação', 'Adotei um gato chamado Tom de 4kg').",
-    parameters: {
-      type: "object",
-      properties: {
-        name: { type: "string", description: "Nome do pet." },
-        species: {
-          type: "string",
-          description: "Espécie do animal (ex: 'Cão', 'Gato', 'Ave', 'Roedor', 'Saruê', 'Réptil', 'Furão').",
-        },
-        breed: { type: "string", description: "Raça (opcional, ex: 'SRD')." },
-        sex: { type: "string", description: "'Macho' ou 'Fêmea' (opcional)." },
-        weightKg: { type: "number", description: "Peso inicial em kg (opcional)." },
-        birthDate: { type: "string", description: "Data de nascimento em YYYY-MM-DD (opcional)." },
-        notes: { type: "string", description: "Observações iniciais sobre o pet." },
-      },
-      required: ["name", "species"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "update_pet",
-    description:
-      "Atualiza dados cadastrais do pet (nome, espécie, raça, sexo, nascimento, microchip, cor, observações) ou alterna o modo de rotina ('manual' ou 'automatic_by_exception').",
-    parameters: {
-      type: "object",
-      properties: {
-        petName: { type: "string", description: "Nome do pet se diferente do atual em foco." },
-        newName: { type: "string", description: "Novo nome do pet." },
-        species: { type: "string", description: "Nova espécie." },
-        breed: { type: "string", description: "Raça atualizada." },
-        sex: { type: "string", description: "'Macho' ou 'Fêmea'." },
-        birthDate: { type: "string", description: "Data de nascimento YYYY-MM-DD." },
-        microchip: { type: "string", description: "Número de microchip." },
-        color: { type: "string", description: "Pelagem / cor." },
-        notes: { type: "string", description: "Observações do perfil." },
-        routineMode: {
-          type: "string",
-          enum: ["manual", "automatic_by_exception"],
-          description: "Define modo de controle de rotina: 'manual' ou 'automatic_by_exception'.",
-        },
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    name: "delete_pet",
-    description: "Exclui permanentemente um pet cadastrado na conta do tutor.",
-    parameters: {
-      type: "object",
-      properties: {
-        petName: { type: "string", description: "Nome exato ou aproximado do pet a excluir." },
-      },
-      required: ["petName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "list_pets",
-    description: "Lista todos os pets vinculados ao tutor, indicando o pet em foco, peso, espécie e código de compartilhamento.",
-    parameters: { type: "object", properties: {} },
-  },
-  {
-    type: "function" as const,
-    name: "list_medications",
-    description: "Lista a ficha completa de todos os medicamentos cadastrados para o pet, com posologia, horários, instruções e saldo em estoque.",
-    parameters: { type: "object", properties: {} },
-  },
-  {
-    type: "function" as const,
-    name: "update_medication",
-    description: "Edita horários, dosagem, quantidade por dose, nome, instruções ou estoque de um medicamento já cadastrado.",
-    parameters: {
-      type: "object",
-      properties: {
-        medicationName: { type: "string", description: "Nome do medicamento existente." },
-        newName: { type: "string", description: "Novo nome (opcional)." },
-        dosage: { type: "string", description: "Nova dosagem/concentração (opcional)." },
-        unit: { type: "string", description: "Unidade posológica (opcional)." },
-        times: {
-          type: "array",
-          items: { type: "string" },
-          description: "Novos horários diários HH:mm (opcional).",
-        },
-        quantityPerAdministration: { type: "number", description: "Dose por administração (opcional)." },
-        currentQuantity: { type: "number", description: "Novo saldo em estoque (opcional)." },
-        instructions: { type: "string", description: "Novas instruções de uso (opcional)." },
-        veterinarian: { type: "string", description: "Veterinário prescritor (opcional)." },
-      },
-      required: ["medicationName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "delete_medication",
-    description: "Exclui ou suspende permanentemente um medicamento do pet (removendo cronograma e estoque vinculado).",
-    parameters: {
-      type: "object",
-      properties: {
-        medicationName: { type: "string", description: "Nome do medicamento a remover." },
-      },
-      required: ["medicationName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "delete_inventory_item",
-    description: "Remove um item cadastrado no estoque (ração, petisco, higiene ou medicamento vinculado).",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: { type: "string", description: "Nome do item a excluir do estoque." },
-      },
-      required: ["itemName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "update_inventory_lead_time",
-    description: "Altera a antecedência em dias para alertas de recompra de um item do estoque.",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: { type: "string", description: "Nome do item no estoque." },
-        purchaseLeadTimeDays: { type: "number", description: "Quantidade de dias de antecedência para aviso." },
-      },
-      required: ["itemName", "purchaseLeadTimeDays"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "add_shopping_list_item",
-    description: "Adiciona manualmente um item na lista de compras compartilhada do pet.",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: { type: "string", description: "Nome do item a adicionar (ex: 'Coleira antipulgas')." },
-        quantity: { type: "number", description: "Quantidade sugerida (padrão 1)." },
-        unit: { type: "string", description: "Unidade (padrão 'un')." },
-      },
-      required: ["itemName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "toggle_shopping_list_item",
-    description: "Marca ou desmarca um item da lista de compras como comprado/pendente.",
-    parameters: {
-      type: "object",
-      properties: {
-        itemName: { type: "string", description: "Nome do item na lista de compras." },
-        isPurchased: { type: "boolean", description: "true para marcar como comprado, false para pendente." },
-      },
-      required: ["itemName"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "list_purchases",
-    description: "Lista o histórico financeiro de compras registradas para o pet (valores em R$, datas e fornecedores).",
-    parameters: { type: "object", properties: {} },
-  },
-  {
-    type: "function" as const,
-    name: "record_appointment",
-    description: "Agenda uma consulta, exame, retorno, cirurgia ou banho/tosa para o pet.",
-    parameters: {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "Título do compromisso (ex: 'Consulta dermatológica')." },
-        type: {
-          type: "string",
-          description: "'consulta', 'exame', 'retorno', 'vacinacao', 'banho_tosa' ou 'cirurgia'.",
-        },
-        date: { type: "string", description: "Data em YYYY-MM-DD." },
-        time: { type: "string", description: "Horário HH:mm." },
-        veterinarian: { type: "string", description: "Nome do veterinário (opcional)." },
-        location: { type: "string", description: "Clínica ou endereço (opcional)." },
-        notes: { type: "string", description: "Observações adicionais (opcional)." },
-      },
-      required: ["title", "date", "time"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "list_appointments",
-    description: "Lista os próximos compromissos, consultas e exames agendados para o pet.",
-    parameters: { type: "object", properties: {} },
-  },
-  {
-    type: "function" as const,
-    name: "review_prescription",
-    description: "Aprova ou recusa uma prescrição veterinária pendente de aprovação do tutor.",
-    parameters: {
-      type: "object",
-      properties: {
-        medicationName: { type: "string", description: "Nome do medicamento prescrito (opcional se houver só 1)." },
-        action: { type: "string", enum: ["approve", "reject"], description: "'approve' ou 'reject'." },
-        initialStockQuantity: { type: "number", description: "Estoque inicial ao aprovar (padrão 10)." },
-        notes: { type: "string", description: "Justificativa opcional ao recusar." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "manage_health_record",
-    description:
-      "Edita ou exclui um registro no prontuário/saúde do pet (nota clínica, pesagem, vacina ou compromisso).",
-    parameters: {
-      type: "object",
-      properties: {
-        recordType: {
-          type: "string",
-          enum: ["clinical_note", "weight", "vaccine", "appointment"],
-          description: "Tipo de registro.",
-        },
-        action: { type: "string", enum: ["edit", "delete"], description: "'edit' ou 'delete'." },
-        targetHint: { type: "string", description: "Nome da vacina, título do compromisso ou trecho da nota (opcional)." },
-        newContent: { type: "string", description: "Novo texto para nota clínica." },
-        newWeightKg: { type: "number", description: "Novo peso em kg." },
-        newTitle: { type: "string", description: "Novo título/nome para vacina ou compromisso." },
-        newDate: { type: "string", description: "Nova data YYYY-MM-DD." },
-        newTime: { type: "string", description: "Novo horário HH:mm." },
-        newNextDueDate: { type: "string", description: "Nova data de reforço da vacina YYYY-MM-DD." },
-      },
-      required: ["recordType", "action"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "get_pet_share_code_or_invite",
-    description:
-      "Retorna o código permanente de compartilhamento do pet (PET-XXXXXX) ou gera um novo código/link de convite (CONV-XXXXXX) para outro tutor/veterinário.",
-    parameters: {
-      type: "object",
-      properties: {
-        createInvite: { type: "boolean", description: "true para gerar um convite nominal CONV-XXXXXX." },
-        invitedName: { type: "string", description: "Nome da pessoa convidada (opcional)." },
-        invitedEmail: { type: "string", description: "E-mail do convidado (opcional)." },
-        invitedPhone: { type: "string", description: "WhatsApp/telefone do convidado (opcional)." },
-        role: {
-          type: "string",
-          description: "Papel: 'caregiver' (tutor familiar), 'vet_limited' (veterinário), 'caregiver_pro' (cuidador) ou 'viewer'.",
-        },
-        accessDays: { type: "number", description: "Dias de validade para profissionais (opcional, ex: 30)." },
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    name: "list_pet_members",
-    description: "Lista todos os tutores e profissionais vinculados ao pet atual e status das notificações.",
-    parameters: { type: "object", properties: {} },
-  },
-  {
-    type: "function" as const,
-    name: "toggle_whatsapp_notifications",
-    description:
-      "Ativa, silencia ou personaliza por categoria (estoque/compras, remédios, ração/alimentação, vacinas, notas clínicas, consultas/peso) as notificações do WhatsApp para você ou, sendo proprietário, para outro membro/veterinário do pet.",
-    parameters: {
-      type: "object",
-      properties: {
-        enabled: {
-          type: "boolean",
-          description: "true para ativar, false para silenciar.",
-        },
-        categories: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Categorias opcionais: 'stock', 'medications', 'feeding', 'vaccinations', 'notes', 'appointments'.",
-        },
-        onlyCategories: {
-          type: "boolean",
-          description:
-            "Quando true, mantém ativas apenas as categorias em 'categories' e silencia as demais.",
-        },
-        targetMemberName: {
-          type: "string",
-          description:
-            "Nome ou papel do membro-alvo (ex: 'Dra. Camila', 'veterinário') quando o proprietário quer gerenciar alertas de outra pessoa.",
-        },
-        showCurrent: {
-          type: "boolean",
-          description: "true para apenas consultar suas preferências atuais de notificação.",
-        },
-      },
-    },
-  },
-  {
-    type: "function" as const,
-    name: "answer_question",
-    description:
-      "Responde perguntas informativas do tutor com base nos dados atuais do pet (previsão de término da ração, status de remédios de hoje, peso, vacinas, lista de compras).",
-    parameters: {
-      type: "object",
-      properties: {
-        answerText: {
-          type: "string",
-          description: "Resposta direta, simpática e precisa em português para WhatsApp (use negrito *...* quando útil).",
-        },
-      },
-      required: ["answerText"],
-    },
-  },
-];
+const ASSISTANT_TOOLS = toGeminiFunctionTools();
+
+function formatCurrentBrazilDateTime(): string {
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      weekday: "long",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date());
+  } catch {
+    return format(new Date(), "yyyy-MM-dd HH:mm");
+  }
+}
 
 function buildSystemInstruction(snapshot: PetContextSnapshot): string {
   const { pet, allPets, inventory, administrationsToday, medications, health, shoppingList } = snapshot;
@@ -2140,7 +1578,12 @@ function buildSystemInstruction(snapshot: PetContextSnapshot): string {
     allPets.length === 0
       ? "Nenhum pet."
       : allPets
-          .map((p: any) => `- ${p.name} (${p.species}, código: ${p.shareCode || `PET-${String(p._id).slice(-6).toUpperCase()}`})${String(p._id) === String(pet._id) ? " [EM FOCO]" : ""}`)
+          .map(
+            (p: any) =>
+              `- ${p.name} (${p.species}, código: ${p.shareCode || `PET-${String(p._id).slice(-6).toUpperCase()}`})${
+                String(p._id) === String(pet._id) ? " [EM FOCO]" : ""
+              }`
+          )
           .join("\n");
 
   const inventorySummary =
@@ -2155,7 +1598,7 @@ function buildSystemInstruction(snapshot: PetContextSnapshot): string {
               item.forecast.daysRemaining === Infinity
                 ? "sob demanda"
                 : `${Math.round(item.forecast.daysRemaining)} dias`;
-            return `- ${item.name} (cat: ${item.category}): ${item.currentQuantity} ${item.unit}, consumo diário: ${item.dailyConsumption} ${item.unit}/dia, dura aprox: ${days}, término estimado: ${endStr}, status: ${item.forecast.status}`;
+            return `- ${item.name} (cat: ${item.category}): ${item.currentQuantity} ${item.unit}, consumo: ${item.dailyConsumption} ${item.unit}/dia, dura: ${days}, fim: ${endStr}, status: ${item.forecast.status}`;
           })
           .join("\n");
 
@@ -2193,7 +1636,12 @@ function buildSystemInstruction(snapshot: PetContextSnapshot): string {
     health.appointments.length === 0
       ? "Nenhum compromisso agendado."
       : health.appointments
-          .map((a) => `- ${a.title} (${a.type}) em ${a.date} às ${a.time}${a.veterinarian ? ` com ${a.veterinarian}` : ""}`)
+          .map(
+            (a) =>
+              `- ${a.title} (${a.type}) em ${a.date} às ${a.time}${
+                a.veterinarian ? ` com ${a.veterinarian}` : ""
+              }`
+          )
           .join("\n");
 
   const pendingShop = shoppingList
@@ -2202,27 +1650,38 @@ function buildSystemInstruction(snapshot: PetContextSnapshot): string {
     .join("\n");
 
   return (
-    `Você é o assistente inteligente do PetRec no WhatsApp, ajudando tutores a cuidar do pet *${pet.name}* (${pet.species}${pet.breed ? `, ${pet.breed}` : ""}).\n` +
-    `Hoje é ${format(new Date(), "yyyy-MM-dd")}.\n` +
-    `Modo de rotina atual do pet: ${pet.routineMode === "manual" ? "MANUAL (confirmação pontual)" : "POR EXCEÇÃO (rações e remédios são debitados automaticamente; o tutor avisa quando NÃO deu ou quando há exceções)"}.\n` +
-    `Peso atual registrado: ${pet.weight ? `${pet.weight} kg` : "Não informado"}.\n\n` +
+    `Você é o assistente conversacional inteligente do PetRec no WhatsApp, ajudando tutores a cuidar do pet *${pet.name}* (${pet.species}${pet.breed ? `, ${pet.breed}` : ""}).\n` +
+    `Agora (horário de Brasília): ${formatCurrentBrazilDateTime()} (ISO: ${format(new Date(), "yyyy-MM-dd")}).\n` +
+    `Modo de rotina atual: ${
+      pet.routineMode === "manual"
+        ? "MANUAL (confirmação pontual)"
+        : "POR EXCEÇÃO (rações e remédios são debitados automaticamente; o tutor avisa quando NÃO deu ou quando há exceções)"
+    }.\n` +
+    `Peso atual: ${pet.weight ? `${pet.weight} kg` : "Não informado"}.\n\n` +
+    `=== CONTEXTO ATUAL DO PET ===\n` +
     `PETS DO TUTOR:\n${petsListSummary}\n\n` +
     `MEDICAMENTOS CADASTRADOS:\n${allMedsSummary}\n\n` +
     `ESTOQUE ATUAL:\n${inventorySummary}\n\n` +
-    `MEDICAMENTOS DE HOJE:\n${medsSummary}\n\n` +
+    `DOSES DE HOJE:\n${medsSummary}\n\n` +
     `VACINAS:\n${vaccinesSummary}\n\n` +
     `COMPROMISSOS / CONSULTAS:\n${apptsSummary}\n\n` +
     `LISTA DE COMPRAS PENDENTE:\n${pendingShop || "Vazia"}\n\n` +
-    `REGRAS IMPORTANTES:\n` +
-    `1. Sempre use as ferramentas (function calls) para registrar ações reais ou responder perguntas usando os dados acima.\n` +
-    `2. Se o tutor pedir para cadastrar um NOVO PET / ANIMAL (ex: "Cadastre o Serelepe, meu saruê de estimação", "Adotei uma gata chamada Luna"), chame 'create_pet' — NUNCA confunda cadastro de animal com remédio ou item de estoque!\n` +
-    `3. Para editar perfil/modo de rotina do pet chame 'update_pet'; para listar todos os pets chame 'list_pets'; para excluir um pet chame 'delete_pet'.\n` +
-    `4. Se deixar comida/jejum -> 'record_feeding_exception'. Se comer ração manual -> 'record_feeding_consumption'.\n` +
-    `5. Se pular/cuspir/administrar dose hoje -> 'update_medication_dose'. Para cadastrar receita/remédio -> 'create_medication'. Para editar horário/dose/instruções -> 'update_medication'. Para excluir/parar medicamento -> 'delete_medication'. Para listar ficha de remédios -> 'list_medications'.\n` +
-    `6. Para compra/reposição (inclusive com preço R$ e loja) -> 'record_purchase'. Para histórico/gastos -> 'list_purchases'. Para lista de compras -> 'add_shopping_list_item' ou 'toggle_shopping_list_item'. Para ajuste físico -> 'adjust_stock'. Para alterar consumo diário -> 'update_daily_consumption'. Para alterar antecedência de alerta -> 'update_inventory_lead_time'. Para excluir item do estoque -> 'delete_inventory_item'.\n` +
-    `7. Para vacina -> 'record_vaccine'. Para consulta/exame -> 'record_appointment' ou 'list_appointments'. Para nota clínica/sintoma -> 'record_clinical_note'. Para aprovar/recusar prescrição veterinária -> 'review_prescription'. Para editar/excluir nota, peso, vacina ou compromisso -> 'manage_health_record'.\n` +
-    `8. Para código de compartilhamento/convite -> 'get_pet_share_code_or_invite'. Para ver tutores e equipe -> 'list_pet_members'. Para silenciar, ativar ou personalizar categorias de notificações no WhatsApp (suas ou, se você for proprietário, de outro membro/veterinário) -> 'toggle_whatsapp_notifications'.\n` +
-    `9. Responda em português brasileiro claro, conciso e amigável para WhatsApp.`
+    `=== COMO VOCÊ DEVE AGIR E CONVERSAR ===\n` +
+    `1. SEJA CONVERSACIONAL E ÚTIL: Nunca responda "não entendi" ou "não encontrei ação exata" quando puder inferir uma resposta útil ou fazer uma pergunta curta de esclarecimento.\n` +
+    `2. PERGUNTAS ABERTAS (ex: "O que tem para hoje?", "Como está o ${pet.name}?", "Tem algo acabando?", "O que falta fazer?"): Chame 'get_today_overview' (ou 'get_inventory_status' / 'get_health_summary'), leia os dados reais retornados e responda de forma natural, clara e proativa — resumindo o que realmente importa e oferecendo o próximo passo lógico (ex: "Quer que eu já marque alguma dose como dada?").\n` +
+    `3. DIÁLOGO COM MEMÓRIA: Use o histórico recente da conversa! Se você acabou de perguntar algo (ex: qual dosagem ou qual item), interprete respostas curtas como "o de 200", "sim", "o segundo", "pode marcar" no contexto do turno anterior.\n` +
+    `4. AMBIGUIDADE E SEGURANÇA EM ESCRITAS:\n` +
+    `   - Se o tutor mencionar um remédio que tem duas dosagens cadastradas sem especificar qual (ex: Syntroid 50mcg vs Levotiroxina Sódica 200mcg), PERGUNTE antes de alterar, a menos que o tutor já tenha especificado a dosagem.\n` +
+    `   - Para exclusões definitivas (ex: delete_pet), confirme antes se houver qualquer dúvida.\n` +
+    `   - NUNCA invente dados, datas ou saldos que não vieram do contexto ou das ferramentas.\n` +
+    `   - NUNCA diga que registrou, atualizou ou excluiu algo sem antes chamar a ferramenta correspondente e receber ok: true.\n` +
+    `5. REGRAS DE NEGÓCIO IMPORTANTES:\n` +
+    `   - Compras com embalagens (ex: "3 caixas de syntroid 200mcg com 30 comprimidos cada"): calcule o total (3 × 30 = 90 comprimidos), inclua a dosagem em itemName ('Syntroid 200mcg') e passe o texto original em notes.\n` +
+    `   - Sinônimos comuns: Syntroid/Puran/Euthyrox = Levotiroxina Sódica; Ursacol = Ácido Ursodesoxicólico; Retemic = Oxibutinina.\n` +
+    `   - Novo pet/animal (ex: "Cadastre o Serelepe, meu saruê") -> SEMPRE 'create_pet', nunca remédio ou estoque.\n` +
+    `   - Se o tutor perguntar sobre OUTRO pet da lista acima, chame 'switch_active_pet' primeiro e depois responda sobre esse pet.\n` +
+    `   - Sintomas/observações de saúde (ex: "está com incontinência", "vomitou hoje") -> chame 'record_clinical_note'.\n` +
+    `6. ESTILO PARA WHATSAPP: Português brasileiro natural, simpático e conciso. Use *negrito* com moderação, listas curtas quando houver vários itens e finalize com uma pergunta ou sugestão útil quando fizer sentido.`
   );
 }
 
@@ -4736,7 +4195,38 @@ async function interpretSingleClauseNlu(
       clean.includes("o que precisa comprar") ||
       clean.includes("itens em falta"));
 
-  if (isQuestionLike || isDirectStockQuery) {
+  if (isQuestionLike || isDirectStockQuery || /\b(?:o\s+que\s+tem\s+(?:para|pra)\s+hoje|rotina\s+de\s+hoje|agenda\s+de\s+hoje|resumo\s+de\s+hoje|o\s+que\s+falta\s+(?:fazer\s+)?hoje|o\s+que\s+preciso\s+fazer\s+hoje|como\s+(?:esta|ta)\s+o\s+dia|pendencias\s+de\s+hoje)\b/.test(clean)) {
+    // 1-zero. Visão geral do dia ("O que tem para hoje?", "O que falta hoje?", "Resumo de hoje")
+    const isTodayOverviewQuery =
+      /\b(?:o\s+que\s+tem\s+(?:para|pra)\s+hoje|o\s+que\s+falta\s+(?:fazer\s+)?hoje|o\s+que\s+preciso\s+fazer\s+hoje|rotina\s+de\s+hoje|agenda\s+de\s+hoje|resumo\s+de\s+hoje|como\s+(?:esta|ta)\s+o\s+dia|pendencias\s+de\s+hoje|tem\s+algo\s+(?:para|pra)\s+hoje|tem\s+alguma\s+coisa\s+(?:para|pra)\s+hoje)\b/.test(
+        clean
+      ) ||
+      (clean.includes("hoje") &&
+        (clean.includes("o que tem") ||
+          clean.includes("o que ha") ||
+          clean.includes("tem algo") ||
+          clean.includes("resumo") ||
+          clean.includes("pendencia") ||
+          clean.includes("agenda")) &&
+        !clean.includes("peso") &&
+        !clean.includes("racao") &&
+        !clean.includes("estoque"));
+
+    if (isTodayOverviewQuery) {
+      const overview = buildTodayOverview(snapshot);
+      return {
+        handled: true,
+        replyText: overview.humanSummary,
+        actionTaken: overview.actionTaken,
+        nextState: "IDLE",
+        usedGemini: false,
+        telemetry: {
+          aiEngine: "nlu_fallback",
+          toolsCalled: ["get_today_overview"],
+        },
+      };
+    }
+
     const matchedInventory = findInventoryMatchesInMessage(messageText, snapshot);
     const isAskingAboutTodayDose =
       clean.includes("ja deram") ||
@@ -5507,8 +4997,495 @@ async function interpretSingleClauseNlu(
 }
 
 /**
- * Processa mensagens em linguagem natural (texto, áudio ou imagem) usando Gemini 3.8 Flash
- * e faz fallback transparente para o motor semântico contextual em português.
+ * Executor unificado de ferramentas do PetRec (Leitura + Escrita),
+ * retornando payload estruturado para o Agent Loop e pronto para MCP.
+ */
+export async function executePetRecTool(params: {
+  convex: ConvexHttpClient;
+  toolName: string;
+  args: Record<string, any>;
+  snapshot: PetContextSnapshot;
+  userId: any;
+}): Promise<PetRecToolExecutionResult> {
+  const { convex, toolName, args, snapshot, userId } = params;
+  const kind = PETREC_TOOL_KIND_MAP[toolName] || "write";
+
+  if (toolName === "get_today_overview") {
+    const days =
+      typeof args.includeUpcomingDays === "number" && args.includeUpcomingDays > 0
+        ? args.includeUpcomingDays
+        : 7;
+    return buildTodayOverview(snapshot, days);
+  }
+
+  if (toolName === "get_inventory_status") {
+    const itemName = args.itemName ? String(args.itemName).trim() : undefined;
+    const onlyAlerts = Boolean(args.onlyAlerts);
+    const matched = itemName
+      ? findMatchingInventoryCandidates(
+          snapshot.inventory,
+          itemName,
+          undefined,
+          snapshot.medications
+        )
+      : snapshot.inventory;
+    return buildInventoryStatusResult(snapshot, matched, { itemName, onlyAlerts });
+  }
+
+  if (toolName === "get_health_summary") {
+    const section = (
+      ["all", "notes", "weights", "vaccines", "appointments"].includes(args.section)
+        ? args.section
+        : "all"
+    ) as "all" | "notes" | "weights" | "vaccines" | "appointments";
+    return buildHealthSummaryResult(snapshot, section);
+  }
+
+  if (toolName === "switch_active_pet") {
+    const targetQuery = normalizeText(String(args.petName || ""));
+    const foundPet = snapshot.allPets.find((p: any) => {
+      const pn = normalizeText(p.name || "");
+      return pn === targetQuery || pn.includes(targetQuery) || targetQuery.includes(pn);
+    });
+
+    if (!foundPet) {
+      return {
+        ok: false,
+        toolName,
+        kind: "write",
+        humanSummary: `Não encontrei um pet chamado "${args.petName}". Pets disponíveis: ${snapshot.allPets
+          .map((p: any) => p.name)
+          .join(", ")}.`,
+        data: {
+          error: "pet_not_found",
+          availablePets: snapshot.allPets.map((p: any) => ({
+            name: p.name,
+            species: p.species,
+          })),
+        },
+      };
+    }
+
+    await convex.mutation(api.whatsapp.updateSession, {
+      userId,
+      currentPetId: foundPet._id,
+      state: "IDLE",
+    });
+
+    return {
+      ok: true,
+      toolName,
+      kind: "write",
+      actionTaken: "pet_switched",
+      newActivePetId: String(foundPet._id),
+      humanSummary: `🐾 Pet em foco alternado para *${foundPet.name}* (${foundPet.species}).`,
+      data: {
+        switchedToPet: {
+          id: String(foundPet._id),
+          name: foundPet.name,
+          species: foundPet.species,
+          weight: foundPet.weight || null,
+        },
+      },
+    };
+  }
+
+  const exec = await executeAssistantToolCall({
+    convex,
+    toolName,
+    args,
+    snapshot,
+    userId,
+  });
+
+  const needsDisambiguation = Boolean(exec.nextState && exec.nextState !== "IDLE");
+  return {
+    ok: true,
+    toolName,
+    kind,
+    humanSummary: exec.replyText,
+    actionTaken: exec.actionTaken,
+    nextState: exec.nextState || "IDLE",
+    pendingActionPayload: exec.pendingActionPayload,
+    newActivePetId: exec.newActivePetId,
+    data: {
+      actionTaken: exec.actionTaken || null,
+      needsDisambiguation,
+      nextState: exec.nextState || "IDLE",
+      summary: exec.replyText,
+    },
+  };
+}
+
+/**
+ * Gera uma resposta de fallback conversacional e contextualizada (nunca robótica)
+ * caso o LLM não esteja disponível e nenhuma regra determinística tenha casado.
+ */
+export function buildContextualFallbackReply(
+  snapshot: PetContextSnapshot,
+  originalMessage?: string
+): string {
+  const petName = snapshot.pet.name;
+  const pendingDoses = (snapshot.administrationsToday || []).filter(
+    (a) => a.status === "pending"
+  );
+  const lowStock = (snapshot.inventory || []).filter(
+    (i) => i.forecast.status !== "OK"
+  );
+
+  const hints: string[] = [];
+  if (pendingDoses.length > 0) {
+    hints.push(`💊 *${pendingDoses.length} dose(s)* pendente(s) hoje`);
+  }
+  if (lowStock.length > 0) {
+    hints.push(
+      `📦 *${lowStock.length} item(ns)* em alerta de estoque (${lowStock
+        .slice(0, 2)
+        .map((i) => i.name)
+        .join(", ")})`
+    );
+  }
+
+  const statusLine =
+    hints.length > 0
+      ? `\n\n📌 *Resumo rápido de ${petName} agora:* ${hints.join(" • ")}.`
+      : "";
+
+  const isQuestion = Boolean(originalMessage && originalMessage.includes("?"));
+  const opening = isQuestion
+    ? `🤔 Ainda não tenho certeza do que você gostaria de consultar sobre *${petName}*, mas posso te ajudar com isso!`
+    : `🐾 Não tenho certeza se você quis consultar ou registrar algo para *${petName}* — me diz como prefere seguir?`;
+
+  return (
+    `${opening}${statusLine}\n\n` +
+    `Você pode perguntar ou pedir naturalmente, por exemplo:\n` +
+    `• *"O que tem para hoje?"*\n` +
+    `• *"Qual o estoque de [remédio/ração]?"*\n` +
+    `• *"Comprei 2 caixas de [remédio] com 30 comprimidos"*\n` +
+    `• *"Anota que o ${petName} [sintoma/observação]"*\n` +
+    `• Ou enviar *0* para ver o menu rápido.`
+  );
+}
+
+function extractTextFromInteraction(interaction: any): string {
+  if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (typeof interaction?.outputText === "string" && interaction.outputText.trim()) {
+    return interaction.outputText.trim();
+  }
+  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+  const textParts: string[] = [];
+  for (const step of steps) {
+    if (step?.type === "model_output" && Array.isArray(step.content)) {
+      for (const part of step.content) {
+        if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) {
+          textParts.push(part.text.trim());
+        }
+      }
+    }
+  }
+  return textParts.join("\n").trim();
+}
+
+const MAX_AGENT_LOOP_STEPS = 4;
+const GEMINI_STEP_TIMEOUT_MS = 18000;
+
+/**
+ * Executa o Agent Loop conversacional multi-step via Gemini Interactions API:
+ * - Envia histórico recente (memória curta) + entrada atual (texto/áudio/imagem)
+ * - Se o modelo pedir ferramentas (function_call), executa contra o Convex via executePetRecTool
+ * - Devolve os resultados estruturados (function_result) para o modelo sintetizar uma resposta natural
+ */
+async function runGeminiAgentLoop(params: {
+  client: InteractionsClientLike;
+  convex: ConvexHttpClient;
+  messageText: string;
+  initialSnapshot: PetContextSnapshot;
+  userId: any;
+  conversationHistory?: ConversationHistoryTurn[];
+  mediaType?: "audio" | "image";
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  hasMeaningfulCaption: boolean;
+}): Promise<{
+  handled: boolean;
+  replyText: string;
+  actionTaken?: string;
+  nextState: string;
+  pendingActionPayload?: string;
+  newActivePetId?: string;
+  toolsCalled: string[];
+  latencyMs: number;
+  error?: string;
+}> {
+  const startedAt = Date.now();
+  const {
+    client,
+    convex,
+    messageText,
+    userId,
+    conversationHistory = [],
+    mediaType,
+    mediaBase64,
+    mediaMimeType,
+    hasMeaningfulCaption,
+  } = params;
+
+  let activeSnapshot = params.initialSnapshot;
+  const toolsCalled: string[] = [];
+  const actions: string[] = [];
+  const toolFallbackSummaries: string[] = [];
+  let nextState = "IDLE";
+  let pendingActionPayload: string | undefined;
+  let newActivePetId: string | undefined;
+
+  // Montar conteúdo do turno atual (texto + mídia opcional)
+  const currentUserParts: any[] = [];
+  if (mediaType === "audio" && mediaBase64) {
+    currentUserParts.push({
+      type: "audio" as const,
+      data: mediaBase64,
+      mime_type: mediaMimeType || "audio/ogg",
+    });
+    currentUserParts.push({
+      type: "text" as const,
+      text: hasMeaningfulCaption
+        ? messageText
+        : "Este é um áudio de voz enviado pelo tutor no WhatsApp. Entenda o que o tutor perguntou ou pediu, use as ferramentas necessárias e responda de forma natural em português.",
+    });
+  } else if (mediaType === "image" && mediaBase64) {
+    currentUserParts.push({
+      type: "image" as const,
+      data: mediaBase64,
+      mime_type: mediaMimeType || "image/jpeg",
+    });
+    currentUserParts.push({
+      type: "text" as const,
+      text: hasMeaningfulCaption
+        ? messageText
+        : "Analise esta imagem enviada pelo tutor no WhatsApp (pode ser receita veterinária, carteira de vacinação, rótulo/caixa de remédio ou anotação). Extraia os dados, acione a ferramenta correspondente ou pergunte se faltar algum detalhe importante.",
+    });
+  } else {
+    currentUserParts.push({
+      type: "text" as const,
+      text: messageText,
+    });
+  }
+
+  // Montar histórico conversacional recente como passos da Interactions API
+  const initialSteps: any[] = [];
+  for (const turn of conversationHistory.slice(-12)) {
+    const cleanContent = (turn.content || "").trim();
+    if (!cleanContent) continue;
+    initialSteps.push({
+      type: turn.role === "assistant" ? ("model_output" as const) : ("user_input" as const),
+      content: [{ type: "text" as const, text: cleanContent }],
+    });
+  }
+  initialSteps.push({
+    type: "user_input" as const,
+    content: currentUserParts,
+  });
+
+  let currentInput: any = initialSteps;
+  let previousInteractionId: string | undefined;
+  let localStepsAccumulator: any[] = [...initialSteps];
+
+  try {
+    for (let stepIdx = 0; stepIdx < MAX_AGENT_LOOP_STEPS; stepIdx++) {
+      const requestPayload: Record<string, any> = {
+        model: AI_MODEL_NAME,
+        system_instruction: buildSystemInstruction(activeSnapshot),
+        input: currentInput,
+        tools: ASSISTANT_TOOLS,
+        store: true,
+      };
+      if (previousInteractionId) {
+        requestPayload.previous_interaction_id = previousInteractionId;
+      }
+
+      const interactionPromise = client.interactions.create(requestPayload);
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`Gemini interactions timeout (${GEMINI_STEP_TIMEOUT_MS}ms)`)),
+          GEMINI_STEP_TIMEOUT_MS
+        )
+      );
+      const interaction = await Promise.race([interactionPromise, timeoutPromise]);
+      const steps: any[] = Array.isArray(interaction?.steps) ? interaction.steps : [];
+
+      const functionCalls = steps.filter((s: any) => s?.type === "function_call");
+
+      if (functionCalls.length === 0) {
+        const finalText = extractTextFromInteraction(interaction);
+        const replyText = finalText || toolFallbackSummaries.join("\n\n");
+        return {
+          handled: Boolean(replyText),
+          replyText,
+          actionTaken:
+            actions.length > 0 ? actions.join(",") : replyText ? "ai_reply" : undefined,
+          nextState,
+          pendingActionPayload,
+          newActivePetId,
+          toolsCalled,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+
+      // Executar todas as chamadas de ferramenta solicitadas neste passo
+      const functionResultSteps: any[] = [];
+      let needsSnapshotRefresh = false;
+      let switchedToPetObj: any = null;
+
+      for (let callIdx = 0; callIdx < functionCalls.length; callIdx++) {
+        const call = functionCalls[callIdx];
+        const callId = call.id || `call_${stepIdx}_${callIdx}`;
+        const toolName = String(call.name || "");
+        const toolArgs =
+          call.arguments && typeof call.arguments === "object" ? call.arguments : {};
+
+        toolsCalled.push(toolName);
+
+        let execResult: PetRecToolExecutionResult;
+        try {
+          execResult = await executePetRecTool({
+            convex,
+            toolName,
+            args: toolArgs,
+            snapshot: activeSnapshot,
+            userId,
+          });
+        } catch (toolErr: any) {
+          console.error(`[WhatsApp AI Agent] Erro ao executar tool ${toolName}:`, toolErr);
+          execResult = {
+            ok: false,
+            toolName,
+            kind: PETREC_TOOL_KIND_MAP[toolName] || "write",
+            humanSummary: `Não consegui concluir ${toolName}: ${toolErr?.message || "erro interno"}`,
+            data: { error: toolErr?.message || "Erro interno ao executar ferramenta" },
+          };
+        }
+
+        if (execResult.humanSummary) {
+          toolFallbackSummaries.push(execResult.humanSummary);
+        }
+        if (execResult.actionTaken && !actions.includes(execResult.actionTaken)) {
+          actions.push(execResult.actionTaken);
+        }
+        if (execResult.nextState && execResult.nextState !== "IDLE") {
+          nextState = execResult.nextState;
+          pendingActionPayload = execResult.pendingActionPayload;
+        }
+        if (execResult.newActivePetId) {
+          newActivePetId = execResult.newActivePetId;
+          const foundNewPet = activeSnapshot.allPets.find(
+            (p: any) => String(p._id) === String(execResult.newActivePetId)
+          );
+          if (foundNewPet) {
+            switchedToPetObj = foundNewPet;
+          }
+          needsSnapshotRefresh = true;
+        } else if (execResult.kind === "write" && execResult.ok) {
+          needsSnapshotRefresh = true;
+        }
+
+        functionResultSteps.push({
+          type: "function_result" as const,
+          call_id: callId,
+          name: toolName,
+          is_error: !execResult.ok,
+          result: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                ok: execResult.ok,
+                actionTaken: execResult.actionTaken || null,
+                needsDisambiguation: Boolean(
+                  execResult.nextState && execResult.nextState !== "IDLE"
+                ),
+                data: execResult.data || null,
+                summary: execResult.humanSummary,
+              }),
+            },
+          ],
+        });
+      }
+
+      // Se houve desambiguação interativa (ex: 1️⃣ / 2️⃣), garantir que o estado fique preservado
+      if (needsSnapshotRefresh) {
+        try {
+          const targetPet = switchedToPetObj || activeSnapshot.pet;
+          activeSnapshot = await buildPetContextSnapshot(
+            convex,
+            targetPet,
+            activeSnapshot.allPets
+          );
+        } catch (refreshErr) {
+          console.warn("[WhatsApp AI Agent] Aviso ao atualizar snapshot no loop:", refreshErr);
+        }
+      }
+
+      // Preparar o próximo passo do Agent Loop com os function_result
+      if (interaction?.id) {
+        previousInteractionId = String(interaction.id);
+        currentInput = functionResultSteps;
+      } else {
+        localStepsAccumulator = [
+          ...localStepsAccumulator,
+          ...steps,
+          ...functionResultSteps,
+        ];
+        currentInput = localStepsAccumulator;
+      }
+    }
+
+    // Se atingiu o limite de passos do loop, retornar síntese acumulada das ferramentas
+    const fallbackFromTools = toolFallbackSummaries.join("\n\n").trim();
+    return {
+      handled: Boolean(fallbackFromTools),
+      replyText: fallbackFromTools,
+      actionTaken: actions.length > 0 ? actions.join(",") : undefined,
+      nextState,
+      pendingActionPayload,
+      newActivePetId,
+      toolsCalled,
+      latencyMs: Date.now() - startedAt,
+    };
+  } catch (aiErr: any) {
+    const errMsg = aiErr?.message || String(aiErr);
+    console.error("[WhatsApp AI Agent] Erro no Gemini Agent Loop:", errMsg);
+    // Se alguma ferramenta de escrita já foi executada com sucesso antes do erro na síntese final,
+    // devolver o resumo da ferramenta para não perder a confirmação ao usuário!
+    if (toolFallbackSummaries.length > 0) {
+      return {
+        handled: true,
+        replyText: toolFallbackSummaries.join("\n\n"),
+        actionTaken: actions.length > 0 ? actions.join(",") : undefined,
+        nextState,
+        pendingActionPayload,
+        newActivePetId,
+        toolsCalled,
+        latencyMs: Date.now() - startedAt,
+        error: errMsg,
+      };
+    }
+    return {
+      handled: false,
+      replyText: "",
+      nextState: "IDLE",
+      toolsCalled,
+      latencyMs: Date.now() - startedAt,
+      error: errMsg,
+    };
+  }
+}
+
+/**
+ * Processa mensagens em linguagem natural (texto, áudio ou imagem) com arquitetura LLM-First:
+ * 1. Tenta primeiro o Agent Loop conversacional multi-step (Gemini 4 Hydrogen + memória curta + tools).
+ * 2. Se GEMINI_API_KEY não estiver configurada ou a API falhar, faz fallback transparente
+ *    para o motor determinístico contextual (interpretWithContextualNlu) registrando telemetria real.
  */
 export async function processNaturalLanguageWithAI(params: {
   convex: ConvexHttpClient;
@@ -5516,9 +5493,11 @@ export async function processNaturalLanguageWithAI(params: {
   currentPet: any;
   allPets: any[];
   userId: any;
+  conversationHistory?: ConversationHistoryTurn[];
   mediaType?: "audio" | "image";
   mediaBase64?: string;
   mediaMimeType?: string;
+  interactionsClient?: InteractionsClientLike;
 }): Promise<AiAssistantResult> {
   const {
     convex,
@@ -5526,9 +5505,11 @@ export async function processNaturalLanguageWithAI(params: {
     currentPet,
     allPets,
     userId,
+    conversationHistory,
     mediaType,
     mediaBase64,
     mediaMimeType,
+    interactionsClient,
   } = params;
   const snapshot = await buildPetContextSnapshot(convex, currentPet, allPets);
 
@@ -5545,120 +5526,69 @@ export async function processNaturalLanguageWithAI(params: {
       ? "📸 *Imagem analisada:*\n\n"
       : "";
 
-  // Caminho ultrarrápido (<300ms): tentar NLU contextual primeiro quando há texto/legenda
-  if (!mediaType || hasMeaningfulCaption) {
-    const nluRes = await interpretWithContextualNlu(messageText, snapshot, convex, userId);
-    if (nluRes.handled) {
-      return mediaType
-        ? {
-            ...nluRes,
-            replyText: `${mediaType === "audio" ? "🎙️ *Áudio interpretado:*\n\n" : "📸 *Imagem interpretada:*\n\n"}${nluRes.replyText}`,
-          }
-        : nluRes;
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const client: InteractionsClientLike | null =
+    interactionsClient || (apiKey ? new GoogleGenAI({ apiKey }) : null);
+
+  let aiError: string | undefined;
+
+  // 1. Caminho principal (LLM-First): Agente Conversacional Multi-Step
+  if (client) {
+    const agentRes = await runGeminiAgentLoop({
+      client,
+      convex,
+      messageText,
+      initialSnapshot: snapshot,
+      userId,
+      conversationHistory,
+      mediaType,
+      mediaBase64,
+      mediaMimeType,
+      hasMeaningfulCaption,
+    });
+
+    if (agentRes.handled && agentRes.replyText) {
+      return {
+        handled: true,
+        replyText: `${mediaPrefix}${agentRes.replyText}`,
+        actionTaken: agentRes.actionTaken,
+        nextState: agentRes.nextState,
+        pendingActionPayload: agentRes.pendingActionPayload,
+        newActivePetId: agentRes.newActivePetId,
+        usedGemini: true,
+        telemetry: {
+          aiEngine: "gemini",
+          aiModel: AI_MODEL_NAME,
+          toolsCalled: agentRes.toolsCalled,
+          aiLatencyMs: agentRes.latencyMs,
+          aiError: agentRes.error,
+        },
+      };
     }
+
+    aiError = agentRes.error || "Gemini retornou resposta vazia";
+  } else {
+    aiError = "GEMINI_API_KEY não configurada no ambiente";
   }
 
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (apiKey) {
-    try {
-      const client = new GoogleGenAI({ apiKey });
-
-      let interactionInput: any = messageText;
-      if (mediaType === "audio" && mediaBase64) {
-        interactionInput = [
-          {
-            type: "audio" as const,
-            data: mediaBase64,
-            mime_type: mediaMimeType || "audio/ogg",
-          },
-          {
-            type: "text" as const,
-            text: hasMeaningfulCaption
-              ? messageText
-              : "Este é um áudio de voz enviado pelo tutor no WhatsApp. Identifique todas as ações ou perguntas mencionadas no áudio e acione as ferramentas correspondentes.",
-          },
-        ];
-      } else if (mediaType === "image" && mediaBase64) {
-        interactionInput = [
-          {
-            type: "image" as const,
-            data: mediaBase64,
-            mime_type: mediaMimeType || "image/jpeg",
-          },
-          {
-            type: "text" as const,
-            text: hasMeaningfulCaption
-              ? messageText
-              : "Analise esta imagem enviada pelo tutor no WhatsApp (pode ser uma receita veterinária, carteira de vacinação, rótulo/saco de ração ou anotação clínica). Extraia os dados e chame a ferramenta correspondente (create_medication, record_vaccine, record_purchase ou record_clinical_note).",
-          },
-        ];
-      }
-
-      const interactionPromise = client.interactions.create({
-        model: AI_MODEL_NAME,
-        system_instruction: buildSystemInstruction(snapshot),
-        input: interactionInput,
-        tools: ASSISTANT_TOOLS,
-        store: false,
-      });
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Gemini interactions timeout (5500ms)")), 5500)
-      );
-      const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-
-      const functionCalls = (interaction.steps || []).filter(
-        (step): step is Extract<typeof step, { type: "function_call" }> =>
-          step.type === "function_call"
-      );
-
-      if (functionCalls.length > 0) {
-        const replies: string[] = [];
-        const actions: string[] = [];
-        let nextState = "IDLE";
-        let pendingActionPayload: string | undefined;
-        let newActivePetId: string | undefined;
-
-        for (const call of functionCalls) {
-          const exec = await executeAssistantToolCall({
-            convex,
-            toolName: call.name,
-            args: call.arguments || {},
-            snapshot,
-            userId,
-          });
-          replies.push(exec.replyText);
-          if (exec.actionTaken) actions.push(exec.actionTaken);
-          if (exec.nextState && exec.nextState !== "IDLE") {
-            nextState = exec.nextState;
-            pendingActionPayload = exec.pendingActionPayload;
-          }
-          if (exec.newActivePetId) {
-            newActivePetId = exec.newActivePetId;
-          }
-        }
-
-        return {
-          handled: true,
-          replyText: `${mediaPrefix}${replies.join("\n\n")}`,
-          actionTaken: actions.length > 0 ? actions.join(",") : undefined,
-          nextState,
-          pendingActionPayload,
-          newActivePetId,
-          usedGemini: true,
-        };
-      }
-
-      if (interaction.output_text && interaction.output_text.trim()) {
-        return {
-          handled: true,
-          replyText: `${mediaPrefix}${interaction.output_text.trim()}`,
-          actionTaken: "ai_reply",
-          nextState: "IDLE",
-          usedGemini: true,
-        };
-      }
-    } catch (aiErr) {
-      console.error("[WhatsApp AI Assistant] Erro ao consultar Gemini:", aiErr);
+  // 2. Fallback resiliente determinístico (quando sem chave ou em erro transitório da API)
+  if (!mediaType || hasMeaningfulCaption) {
+    const nluStart = Date.now();
+    const nluRes = await interpretWithContextualNlu(messageText, snapshot, convex, userId);
+    if (nluRes.handled) {
+      return {
+        ...nluRes,
+        replyText: mediaType
+          ? `${mediaType === "audio" ? "🎙️ *Áudio interpretado:*\n\n" : "📸 *Imagem interpretada:*\n\n"}${nluRes.replyText}`
+          : nluRes.replyText,
+        telemetry: {
+          aiEngine: "nlu_fallback",
+          aiModel: client ? AI_MODEL_NAME : undefined,
+          toolsCalled: nluRes.telemetry?.toolsCalled,
+          aiLatencyMs: Date.now() - nluStart,
+          aiError,
+        },
+      };
     }
   }
 
@@ -5673,13 +5603,22 @@ export async function processNaturalLanguageWithAI(params: {
       actionTaken: "media_needs_key_or_caption",
       nextState: "IDLE",
       usedGemini: false,
+      telemetry: {
+        aiEngine: "fallback",
+        aiError,
+      },
     };
   }
 
   return {
     handled: false,
-    replyText: "",
+    replyText: buildContextualFallbackReply(snapshot, messageText),
     nextState: "IDLE",
     usedGemini: false,
+    telemetry: {
+      aiEngine: "fallback",
+      aiModel: client ? AI_MODEL_NAME : undefined,
+      aiError,
+    },
   };
 }

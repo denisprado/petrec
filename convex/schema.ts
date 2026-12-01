@@ -249,8 +249,22 @@ export default defineSchema({
     replyText: v.string(),
     status: v.string(), // "PROCESSING", "SUCCESS", "META_ERROR", "CONFIG_MISSING"
     metaError: v.optional(v.string()),
+    aiEngine: v.optional(v.string()), // "gemini" | "shortcut" | "nlu_fallback" | "fallback"
+    aiModel: v.optional(v.string()),
+    toolsCalled: v.optional(v.array(v.string())),
+    aiLatencyMs: v.optional(v.number()),
+    aiError: v.optional(v.string()),
     timestamp: v.number(),
   })
     .index("by_timestamp", ["timestamp"])
     .index("by_message_id", ["messageId"]),
+
+  whatsappConversationMessages: defineTable({
+    userId: v.id("users"),
+    petId: v.optional(v.id("pets")),
+    role: v.string(), // "user" | "assistant"
+    content: v.string(),
+    toolsCalled: v.optional(v.array(v.string())),
+    timestamp: v.number(),
+  }).index("by_user_timestamp", ["userId", "timestamp"]),
 });

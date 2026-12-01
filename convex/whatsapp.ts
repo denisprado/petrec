@@ -286,6 +286,11 @@ export const logWebhookEvent = mutation({
     replyText: v.string(),
     status: v.string(),
     metaError: v.optional(v.string()),
+    aiEngine: v.optional(v.string()),
+    aiModel: v.optional(v.string()),
+    toolsCalled: v.optional(v.array(v.string())),
+    aiLatencyMs: v.optional(v.number()),
+    aiError: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     if (args.logId) {
@@ -293,6 +298,11 @@ export const logWebhookEvent = mutation({
         replyText: args.replyText,
         status: args.status,
         metaError: args.metaError,
+        aiEngine: args.aiEngine,
+        aiModel: args.aiModel,
+        toolsCalled: args.toolsCalled,
+        aiLatencyMs: args.aiLatencyMs,
+        aiError: args.aiError,
       });
       return args.logId;
     }
@@ -304,8 +314,101 @@ export const logWebhookEvent = mutation({
       replyText: args.replyText,
       status: args.status,
       metaError: args.metaError,
+      aiEngine: args.aiEngine,
+      aiModel: args.aiModel,
+      toolsCalled: args.toolsCalled,
+      aiLatencyMs: args.aiLatencyMs,
+      aiError: args.aiError,
       timestamp: Date.now(),
     });
+  },
+});
+
+export const getRecentConversation = query({
+  args: {
+    userId: v.id("users"),
+    limit: v.optional(v.number()),
+    maxAgeMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.limit ?? 12, 1), 30);
+    const maxAgeMs = args.maxAgeMs ?? 6 * 60 * 60 * 1000; // 6 horas por padrão
+    const minTimestamp = Date.now() - maxAgeMs;
+
+    const recentDesc = await ctx.db
+      .query("whatsappConversationMessages")
+      .withIndex("by_user_timestamp", (q) =>
+        q.eq("userId", args.userId).gte("timestamp", minTimestamp)
+      )
+      .order("desc")
+      .take(limit);
+
+    return recentDesc.reverse();
+  },
+});
+
+export const appendConversationTurn = mutation({
+  args: {
+    userId: v.id("users"),
+    petId: v.optional(v.id("pets")),
+    userMessage: v.string(),
+    assistantReply: v.string(),
+    toolsCalled: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const trimmedUser = args.userMessage.trim();
+    const trimmedAssistant = args.assistantReply.trim();
+
+    if (trimmedUser) {
+      await ctx.db.insert("whatsappConversationMessages", {
+        userId: args.userId,
+        petId: args.petId,
+        role: "user",
+        content: trimmedUser.slice(0, 2000),
+        timestamp: now,
+      });
+    }
+
+    if (trimmedAssistant) {
+      await ctx.db.insert("whatsappConversationMessages", {
+        userId: args.userId,
+        petId: args.petId,
+        role: "assistant",
+        content: trimmedAssistant.slice(0, 3000),
+        toolsCalled:
+          args.toolsCalled && args.toolsCalled.length > 0
+            ? args.toolsCalled
+            : undefined,
+        timestamp: now + 1,
+      });
+    }
+
+    // Manter a tabela enxuta (máximo 40 mensagens recentes por usuário)
+    const allForUser = await ctx.db
+      .query("whatsappConversationMessages")
+      .withIndex("by_user_timestamp", (q) => q.eq("userId", args.userId))
+      .order("desc")
+      .collect();
+
+    if (allForUser.length > 40) {
+      const toDelete = allForUser.slice(40);
+      await Promise.all(toDelete.map((doc) => ctx.db.delete(doc._id)));
+    }
+
+    return { saved: true };
+  },
+});
+
+export const clearConversation = mutation({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const msgs = await ctx.db
+      .query("whatsappConversationMessages")
+      .withIndex("by_user_timestamp", (q) => q.eq("userId", args.userId))
+      .collect();
+    await Promise.all(msgs.map((doc) => ctx.db.delete(doc._id)));
+    return { cleared: msgs.length };
   },
 });
 
