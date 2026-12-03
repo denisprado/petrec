@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../convex/_generated/api";
+import { getSessionFromRequest } from "@/lib/session";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -8,6 +9,14 @@ const convex = new ConvexHttpClient(
 );
 
 export async function GET(request: Request) {
+  const session = getSessionFromRequest(request);
+  if (!session?.userId) {
+    return NextResponse.json(
+      { error: "Autenticação obrigatória para acessar diagnósticos." },
+      { status: 401 }
+    );
+  }
+
   const { searchParams } = new URL(request.url);
   const testTo = searchParams.get("testTo");
 
@@ -80,14 +89,14 @@ export async function GET(request: Request) {
       hasPhoneId: !!phoneId,
       phoneId: phoneId || "NÃO CONFIGURADO",
       hasVerifyToken: !!verifyToken,
-      verifyToken: verifyToken || "petrec_webhook_secret_token (padrão)",
+      hasAppSecret: !!process.env.WHATSAPP_APP_SECRET,
       hasBotNumber: !!botNumber,
       botNumber: botNumber || "15551874911",
       convexUrl:
         process.env.NEXT_PUBLIC_CONVEX_URL ||
         "https://robust-bullfrog-290.convex.cloud",
       hasGeminiKey: !!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
-      aiModel: "gemini-3.8-flash",
+      aiModel: "gemini-3.5-flash-lite / gemini-4-hydrogen",
     },
     metaApiLive,
     testSendResult,

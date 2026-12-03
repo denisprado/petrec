@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../convex/_generated/api";
 import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import { checkPetPermission, resolveActorUserId } from "@/lib/routeAuth";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -11,27 +12,35 @@ const convex = new ConvexHttpClient(
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const petId = searchParams.get("petId");
-  const userId = searchParams.get("userId");
+  const userIdParam = searchParams.get("userId");
 
   try {
-    let targetPetId = petId;
-    if (!targetPetId) {
-      const allPets = await convex.query(api.pets.listAll);
-      targetPetId = allPets[0]?._id;
+    if (!petId) {
+      return NextResponse.json(
+        { error: "petId é obrigatório." },
+        { status: 400 }
+      );
     }
 
-    if (!targetPetId) {
-      return NextResponse.json({ notes: [], canViewPrivateVetNotes: false });
-    }
+    const { userId: effectiveUserId } = resolveActorUserId(request, userIdParam);
+    const permCheck = effectiveUserId
+      ? await checkPetPermission(
+          convex,
+          petId,
+          effectiveUserId,
+          "canViewPrivateVetNotes"
+        )
+      : { allowed: false };
 
     const notes = await convex.query(api.health.listClinicalNotes, {
-      petId: targetPetId as any,
-      userId: userId ? (userId as any) : undefined,
+      petId: petId as any,
+      userId: effectiveUserId ? (effectiveUserId as any) : undefined,
     });
 
     return NextResponse.json({
       notes: notes || [],
-      userCanViewPrivateVetNotes: true,
+      canViewPrivateVetNotes: permCheck.allowed,
+      userCanViewPrivateVetNotes: permCheck.allowed,
     });
   } catch (error: any) {
     console.error("Clinical notes GET error:", error);
@@ -50,16 +59,31 @@ export async function POST(request: Request) {
       appointmentId,
     } = body;
 
-    if (!petId || !authorId || !content) {
+    const { userId: effectiveAuthorId } = resolveActorUserId(request, authorId);
+
+    if (!petId || !effectiveAuthorId || !content) {
       return NextResponse.json(
         { error: "petId, authorId e content são obrigatórios" },
         { status: 400 }
       );
     }
 
+    const permCheck = await checkPetPermission(
+      convex,
+      String(petId),
+      effectiveAuthorId,
+      "canAddClinicalNotes"
+    );
+    if (!permCheck.allowed) {
+      return NextResponse.json(
+        { error: "Seu papel não possui permissão para adicionar notas clínicas." },
+        { status: 403 }
+      );
+    }
+
     const noteId = await convex.mutation(api.health.recordClinicalNote, {
       petId: petId as any,
-      authorId: authorId as any,
+      authorId: effectiveAuthorId as any,
       content: content.trim(),
       visibility: visibility || "ALL_TUTORS",
       appointmentId: appointmentId || undefined,
@@ -69,7 +93,7 @@ export async function POST(request: Request) {
       await notifyPetMembersOnWhatsApp({
         convex,
         petId: String(petId),
-        actorUserId: String(authorId),
+        actorUserId: String(effectiveAuthorId),
         category: "notes",
         summary: `📋 *Nova Nota Clínica no Prontuário:*\n"${content.trim()}"`,
       });

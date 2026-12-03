@@ -13,23 +13,15 @@ export async function GET(request: Request) {
   const petId = searchParams.get("petId");
 
   try {
-    let targetPetId = petId;
-    if (!targetPetId) {
-      const allPets = await convex.query(api.pets.listAll);
-      targetPetId = allPets[0]?._id;
-    }
-
-    if (!targetPetId) {
-      return NextResponse.json({
-        vaccines: [],
-        weightHistory: [],
-        appointments: [],
-        healthEvents: [],
-      });
+    if (!petId) {
+      return NextResponse.json(
+        { error: "petId é obrigatório." },
+        { status: 400 }
+      );
     }
 
     const health = await convex.query(api.health.getPetHealth, {
-      petId: targetPetId as any,
+      petId: petId as any,
     });
 
     return NextResponse.json({

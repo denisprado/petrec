@@ -1,5 +1,7 @@
-import { query, mutation } from "./_generated/server";
+import { query, mutation, internalMutation, MutationCtx } from "./_generated/server";
+import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
+import { getSaoPauloDateAndTime } from "./timeUtils";
 
 export function computeInventoryStatus(
   currentQuantity: number,
@@ -946,70 +948,78 @@ export const recordFeedingException = mutation({
   },
 });
 
+async function runSyncRoutineConsumptionForPet(
+  ctx: MutationCtx,
+  petId: Id<"pets">,
+  nowIso?: string
+) {
+  const pet = await ctx.db.get(petId);
+  if (!pet || pet.routineMode !== "automatic_by_exception") {
+    return { synced: false, reason: "not_in_automatic_mode" };
+  }
+
+  const items = await ctx.db
+    .query("inventoryItems")
+    .withIndex("by_pet", (q) => q.eq("petId", petId))
+    .collect();
+
+  const now = nowIso ? new Date(nowIso) : new Date();
+  const todayDateStr = getSaoPauloDateAndTime(now).dateStr;
+  let totalDeductions = 0;
+
+  for (const item of items) {
+    if (item.medicationId) continue;
+    if (!item.dailyConsumption || item.dailyConsumption <= 0) continue;
+
+    const baseDateStr = item.lastRoutineSyncDate || item.referenceDate;
+    const baseDate = new Date(baseDateStr);
+    const baseDayStr = getSaoPauloDateAndTime(baseDate).dateStr;
+
+    if (todayDateStr <= baseDayStr) {
+      continue;
+    }
+
+    const diffMs = now.getTime() - baseDate.getTime();
+    const elapsedDays = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+
+    if (elapsedDays >= 1) {
+      const consumed = elapsedDays * item.dailyConsumption;
+      const newQty = Math.max(0, item.currentQuantity - consumed);
+      const computed = computeInventoryStatus(
+        newQty,
+        item.dailyConsumption,
+        item.purchaseLeadTimeDays
+      );
+
+      await ctx.db.patch(item._id, {
+        currentQuantity: newQty,
+        status: computed.status,
+        estimatedEndDate: computed.estimatedEndDate,
+        lastRoutineSyncDate: now.toISOString(),
+      });
+
+      await ctx.db.insert("inventoryTransactions", {
+        inventoryItemId: item._id,
+        type: "routine_auto",
+        quantity: -consumed,
+        date: now.toISOString(),
+        notes: `Consumo regular diário automático (${elapsedDays} dia(s) a ${item.dailyConsumption} ${item.unit}/dia)`,
+      });
+
+      totalDeductions++;
+    }
+  }
+
+  return { synced: true, deductionsCount: totalDeductions };
+}
+
 export const syncRoutineConsumption = mutation({
   args: {
     petId: v.id("pets"),
     nowIso: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const pet = await ctx.db.get(args.petId);
-    if (!pet || pet.routineMode !== "automatic_by_exception") {
-      return { synced: false, reason: "not_in_automatic_mode" };
-    }
-
-    const items = await ctx.db
-      .query("inventoryItems")
-      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
-      .collect();
-
-    const now = args.nowIso ? new Date(args.nowIso) : new Date();
-    const todayDateStr = now.toISOString().split("T")[0];
-    let totalDeductions = 0;
-
-    for (const item of items) {
-      if (item.medicationId) continue;
-      if (!item.dailyConsumption || item.dailyConsumption <= 0) continue;
-
-      const baseDateStr = item.lastRoutineSyncDate || item.referenceDate;
-      const baseDate = new Date(baseDateStr);
-      const baseDayStr = baseDate.toISOString().split("T")[0];
-
-      if (todayDateStr <= baseDayStr) {
-        continue;
-      }
-
-      const diffMs = now.getTime() - baseDate.getTime();
-      const elapsedDays = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
-
-      if (elapsedDays >= 1) {
-        const consumed = elapsedDays * item.dailyConsumption;
-        const newQty = Math.max(0, item.currentQuantity - consumed);
-        const computed = computeInventoryStatus(
-          newQty,
-          item.dailyConsumption,
-          item.purchaseLeadTimeDays
-        );
-
-        await ctx.db.patch(item._id, {
-          currentQuantity: newQty,
-          status: computed.status,
-          estimatedEndDate: computed.estimatedEndDate,
-          lastRoutineSyncDate: now.toISOString(),
-        });
-
-        await ctx.db.insert("inventoryTransactions", {
-          inventoryItemId: item._id,
-          type: "routine_auto",
-          quantity: -consumed,
-          date: now.toISOString(),
-          notes: `Consumo regular diário automático (${elapsedDays} dia(s) a ${item.dailyConsumption} ${item.unit}/dia)`,
-        });
-
-        totalDeductions++;
-      }
-    }
-
-    return { synced: true, deductionsCount: totalDeductions };
+    return await runSyncRoutineConsumptionForPet(ctx, args.petId, args.nowIso);
   },
 });
 
@@ -1021,105 +1031,139 @@ const LOW_STOCK_SEVERITY: Record<string, number> = {
   "SEM ESTOQUE": 4,
 };
 
+async function runCheckLowStockAlertsForPet(
+  ctx: MutationCtx,
+  petId: Id<"pets">
+) {
+  const items = await ctx.db
+    .query("inventoryItems")
+    .withIndex("by_pet", (q) => q.eq("petId", petId))
+    .collect();
+
+  const shoppingItems = await ctx.db
+    .query("shoppingListItems")
+    .withIndex("by_pet", (q) => q.eq("petId", petId))
+    .collect();
+
+  const todayDateStr = getSaoPauloDateAndTime().dateStr;
+  const alertedItems: Array<{
+    id: typeof items[number]["_id"];
+    name: string;
+    category: string;
+    currentQuantity: number;
+    unit: string;
+    dailyConsumption: number;
+    daysRemaining: number | null;
+    status: string;
+  }> = [];
+  const allLowStockItems: typeof alertedItems = [];
+
+  for (const item of items) {
+    const computed = computeInventoryStatus(
+      item.currentQuantity,
+      item.dailyConsumption,
+      item.purchaseLeadTimeDays
+    );
+
+    const patchData: Record<string, any> = {};
+    if (item.status !== computed.status) {
+      patchData.status = computed.status;
+    }
+    if (
+      computed.estimatedEndDate &&
+      item.estimatedEndDate !== computed.estimatedEndDate
+    ) {
+      patchData.estimatedEndDate = computed.estimatedEndDate;
+    }
+
+    if (computed.status !== "OK") {
+      // Garante inclusão automática na lista de compras pendente
+      const alreadyPending = shoppingItems.some(
+        (s) => !s.isPurchased && s.inventoryItemId === item._id
+      );
+      if (!alreadyPending) {
+        await ctx.db.insert("shoppingListItems", {
+          petId,
+          inventoryItemId: item._id,
+          customName: item.name,
+          quantity: Math.max(
+            1,
+            Math.round((item.dailyConsumption || 1) * 15)
+          ),
+          unit: item.unit,
+          isPurchased: false,
+        });
+      }
+
+      const itemInfo = {
+        id: item._id,
+        name: item.name,
+        category: item.category,
+        currentQuantity: item.currentQuantity,
+        unit: item.unit,
+        dailyConsumption: item.dailyConsumption,
+        daysRemaining: computed.daysRemaining,
+        status: computed.status,
+      };
+      allLowStockItems.push(itemInfo);
+
+      const prevSeverity =
+        item.lastLowStockAlertDate === todayDateStr
+          ? LOW_STOCK_SEVERITY[item.lastLowStockAlertStatus || "OK"] || 0
+          : -1;
+      const currSeverity = LOW_STOCK_SEVERITY[computed.status] || 0;
+
+      if (currSeverity > prevSeverity) {
+        patchData.lastLowStockAlertDate = todayDateStr;
+        patchData.lastLowStockAlertStatus = computed.status;
+        alertedItems.push(itemInfo);
+      }
+    } else if (item.lastLowStockAlertStatus) {
+      patchData.lastLowStockAlertDate = undefined;
+      patchData.lastLowStockAlertStatus = undefined;
+    }
+
+    if (Object.keys(patchData).length > 0) {
+      await ctx.db.patch(item._id, patchData);
+    }
+  }
+
+  return {
+    alertedItems,
+    allLowStockItems,
+  };
+}
+
 export const checkAndMarkLowStockAlerts = mutation({
   args: { petId: v.id("pets") },
   handler: async (ctx, args) => {
-    const items = await ctx.db
-      .query("inventoryItems")
-      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
-      .collect();
+    return await runCheckLowStockAlertsForPet(ctx, args.petId);
+  },
+});
 
-    const shoppingItems = await ctx.db
-      .query("shoppingListItems")
-      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
-      .collect();
+/**
+ * Execução proativa diária em lote via Convex Cron (09:00 America/Sao_Paulo).
+ */
+export const runProactiveInventorySync = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const allPets = await ctx.db.query("pets").collect();
+    let totalDeductions = 0;
+    let totalAlerted = 0;
 
-    const todayDateStr = new Date().toISOString().split("T")[0];
-    const alertedItems: Array<{
-      id: typeof items[number]["_id"];
-      name: string;
-      category: string;
-      currentQuantity: number;
-      unit: string;
-      dailyConsumption: number;
-      daysRemaining: number | null;
-      status: string;
-    }> = [];
-    const allLowStockItems: typeof alertedItems = [];
-
-    for (const item of items) {
-      const computed = computeInventoryStatus(
-        item.currentQuantity,
-        item.dailyConsumption,
-        item.purchaseLeadTimeDays
-      );
-
-      const patchData: Record<string, any> = {};
-      if (item.status !== computed.status) {
-        patchData.status = computed.status;
+    for (const pet of allPets) {
+      const consRes = await runSyncRoutineConsumptionForPet(ctx, pet._id);
+      if (consRes?.deductionsCount) {
+        totalDeductions += consRes.deductionsCount;
       }
-      if (
-        computed.estimatedEndDate &&
-        item.estimatedEndDate !== computed.estimatedEndDate
-      ) {
-        patchData.estimatedEndDate = computed.estimatedEndDate;
-      }
-
-      if (computed.status !== "OK") {
-        // Garante inclusão automática na lista de compras pendente
-        const alreadyPending = shoppingItems.some(
-          (s) => !s.isPurchased && s.inventoryItemId === item._id
-        );
-        if (!alreadyPending) {
-          await ctx.db.insert("shoppingListItems", {
-            petId: args.petId,
-            inventoryItemId: item._id,
-            customName: item.name,
-            quantity: Math.max(
-              1,
-              Math.round((item.dailyConsumption || 1) * 15)
-            ),
-            unit: item.unit,
-            isPurchased: false,
-          });
-        }
-
-        const itemInfo = {
-          id: item._id,
-          name: item.name,
-          category: item.category,
-          currentQuantity: item.currentQuantity,
-          unit: item.unit,
-          dailyConsumption: item.dailyConsumption,
-          daysRemaining: computed.daysRemaining,
-          status: computed.status,
-        };
-        allLowStockItems.push(itemInfo);
-
-        const prevSeverity =
-          item.lastLowStockAlertDate === todayDateStr
-            ? LOW_STOCK_SEVERITY[item.lastLowStockAlertStatus || "OK"] || 0
-            : -1;
-        const currSeverity = LOW_STOCK_SEVERITY[computed.status] || 0;
-
-        if (currSeverity > prevSeverity) {
-          patchData.lastLowStockAlertDate = todayDateStr;
-          patchData.lastLowStockAlertStatus = computed.status;
-          alertedItems.push(itemInfo);
-        }
-      } else if (item.lastLowStockAlertStatus) {
-        patchData.lastLowStockAlertDate = undefined;
-        patchData.lastLowStockAlertStatus = undefined;
-      }
-
-      if (Object.keys(patchData).length > 0) {
-        await ctx.db.patch(item._id, patchData);
-      }
+      const alertRes = await runCheckLowStockAlertsForPet(ctx, pet._id);
+      totalAlerted += alertRes.alertedItems.length;
     }
 
     return {
-      alertedItems,
-      allLowStockItems,
+      petsProcessed: allPets.length,
+      totalDeductions,
+      totalAlerted,
     };
   },
 });

@@ -330,7 +330,64 @@ export const remove = mutation({
       .collect();
     for (const n of notes) await ctx.db.delete(n._id);
 
-    // 6. Deletar o Pet
+    const healthEvents = await ctx.db
+      .query("healthEvents")
+      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+      .collect();
+    for (const he of healthEvents) await ctx.db.delete(he._id);
+
+    // 6. Deletar compras, itens de compra e lista de compras
+    const purchases = await ctx.db
+      .query("purchases")
+      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+      .collect();
+    for (const purchase of purchases) {
+      const pItems = await ctx.db
+        .query("purchaseItems")
+        .withIndex("by_purchase", (q) => q.eq("purchaseId", purchase._id))
+        .collect();
+      for (const pItem of pItems) await ctx.db.delete(pItem._id);
+      await ctx.db.delete(purchase._id);
+    }
+
+    const shoppingItems = await ctx.db
+      .query("shoppingListItems")
+      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+      .collect();
+    for (const sItem of shoppingItems) await ctx.db.delete(sItem._id);
+
+    // 7. Deletar logs de atividade e referências em sessões/memória do WhatsApp
+    const logs = await ctx.db
+      .query("activityLogs")
+      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+      .collect();
+    for (const log of logs) await ctx.db.delete(log._id);
+
+    const sessions = await ctx.db.query("whatsappSessions").collect();
+    for (const session of sessions) {
+      if (session.currentPetId === args.petId) {
+        await ctx.db.patch(session._id, {
+          currentPetId: undefined,
+          state: "IDLE",
+          pendingActionPayload: undefined,
+        });
+      }
+    }
+
+    const memberUserIds = Array.from(new Set(members.map((m) => m.userId)));
+    for (const uid of memberUserIds) {
+      const msgs = await ctx.db
+        .query("whatsappConversationMessages")
+        .withIndex("by_user_timestamp", (q) => q.eq("userId", uid))
+        .collect();
+      for (const msg of msgs) {
+        if (msg.petId === args.petId) {
+          await ctx.db.delete(msg._id);
+        }
+      }
+    }
+
+    // 8. Deletar o Pet
     await ctx.db.delete(args.petId);
   },
 });

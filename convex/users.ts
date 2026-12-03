@@ -420,29 +420,8 @@ export const register = mutation({
       }
     }
 
-    // Opcionalmente vincular aos pets existentes com papel selecionado
-    if (args.linkToExistingPetsRole && args.linkToExistingPetsRole.trim() !== "") {
-      const roleToAssign = args.linkToExistingPetsRole.trim();
-      const allPets = await ctx.db.query("pets").collect();
-      for (const pet of allPets) {
-        const existingMember = await ctx.db
-          .query("petMembers")
-          .withIndex("by_pet_and_user", (q) =>
-            q.eq("petId", pet._id).eq("userId", userId)
-          )
-          .first();
-        if (!existingMember) {
-          await ctx.db.insert("petMembers", {
-            petId: pet._id,
-            userId,
-            role: roleToAssign,
-            isPrimary: roleToAssign === "owner",
-            notifyWhatsApp: true,
-            notificationPreferences: getDefaultNotificationPreferences(roleToAssign),
-          });
-        }
-      }
-    }
+    // Vínculo global por linkToExistingPetsRole desabilitado por segurança multi-tenant
+    void args.linkToExistingPetsRole;
 
     let linkedPet: any = null;
     if (args.inviteCode && args.inviteCode.trim().length > 0) {
@@ -816,10 +795,10 @@ export const toggleMemberWhatsAppNotifications = mutation({
       );
 
       if (
-        actorMember &&
-        actorMember.isPrimary !== true &&
-        actorMember.role !== "owner" &&
-        actorMember.role !== "co_owner"
+        !actorMember ||
+        (actorMember.isPrimary !== true &&
+          actorMember.role !== "owner" &&
+          actorMember.role !== "co_owner")
       ) {
         throw new Error(
           "Apenas o proprietário do pet ou o próprio usuário pode alterar estas notificações."

@@ -1,20 +1,10 @@
-import { query, mutation } from "./_generated/server";
+import { query, mutation, internalMutation, MutationCtx } from "./_generated/server";
+import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { computeInventoryStatus } from "./inventory";
+import { getSaoPauloDateAndTime } from "./timeUtils";
 
-const BRT_OFFSET_MS = 3 * 60 * 60 * 1000;
-
-function getBrtDateAndTime(now: Date = new Date()): {
-  dateStr: string;
-  timeStr: string;
-} {
-  const brtDate = new Date(now.getTime() - BRT_OFFSET_MS);
-  const iso = brtDate.toISOString();
-  return {
-    dateStr: iso.slice(0, 10),
-    timeStr: iso.slice(11, 16),
-  };
-}
+const getBrtDateAndTime = getSaoPauloDateAndTime;
 
 function extractIsoDateAndTime(isoStr: string): {
   dateStr: string;
@@ -632,6 +622,21 @@ export const approvePrescription = mutation({
     const med = await ctx.db.get(args.medicationId);
     if (!med) throw new Error("Medicamento não encontrado");
 
+    const actorMembership = await ctx.db
+      .query("petMembers")
+      .withIndex("by_pet_and_user", (q) =>
+        q.eq("petId", med.petId).eq("userId", args.userId)
+      )
+      .first();
+    if (
+      !actorMembership ||
+      (actorMembership.isPrimary !== true &&
+        actorMembership.role !== "owner" &&
+        actorMembership.role !== "co_owner")
+    ) {
+      throw new Error("Apenas tutores proprietários podem aprovar prescrições.");
+    }
+
     const now = new Date();
     const { dateStr: todayDateStr } = getBrtDateAndTime(now);
     await ctx.db.patch(args.medicationId, {
@@ -720,6 +725,21 @@ export const rejectPrescription = mutation({
   handler: async (ctx, args) => {
     const med = await ctx.db.get(args.medicationId);
     if (!med) throw new Error("Medicamento não encontrado");
+
+    const actorMembership = await ctx.db
+      .query("petMembers")
+      .withIndex("by_pet_and_user", (q) =>
+        q.eq("petId", med.petId).eq("userId", args.userId)
+      )
+      .first();
+    if (
+      !actorMembership ||
+      (actorMembership.isPrimary !== true &&
+        actorMembership.role !== "owner" &&
+        actorMembership.role !== "co_owner")
+    ) {
+      throw new Error("Apenas tutores proprietários podem recusar prescrições.");
+    }
 
     await ctx.db.patch(args.medicationId, {
       status: "rejected",
@@ -834,23 +854,22 @@ export const administer = mutation({
   },
 });
 
-export const syncRoutineMedications = mutation({
-  args: {
-    petId: v.id("pets"),
-    nowIso: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const pet = await ctx.db.get(args.petId);
-    if (!pet) return { success: false, reason: "pet_not_found" };
+async function runSyncRoutineMedicationsForPet(
+  ctx: MutationCtx,
+  petId: Id<"pets">,
+  nowIso?: string
+) {
+  const pet = await ctx.db.get(petId);
+  if (!pet) return { success: false, reason: "pet_not_found" as const };
 
-    const now = args.nowIso ? new Date(args.nowIso) : new Date();
-    const { dateStr: todayDateStr, timeStr: currentBrtTime } = getBrtDateAndTime(now);
+  const now = nowIso ? new Date(nowIso) : new Date();
+  const { dateStr: todayDateStr, timeStr: currentBrtTime } = getBrtDateAndTime(now);
 
-    // 1. Buscar medicamentos e auto-reparar fantasmas duplicados sem estoque
-    const meds = await ctx.db
-      .query("medications")
-      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
-      .collect();
+  // 1. Buscar medicamentos e auto-reparar fantasmas duplicados sem estoque
+  const meds = await ctx.db
+    .query("medications")
+    .withIndex("by_pet", (q) => q.eq("petId", petId))
+    .collect();
 
     const activeMeds = meds.filter((m) => m.status === "active");
     const invByMedId = new Map<string, any>();
@@ -971,7 +990,7 @@ export const syncRoutineMedications = mutation({
 
     const allPetAdms = await ctx.db
       .query("medicationAdministrations")
-      .withIndex("by_pet", (q) => q.eq("petId", args.petId))
+      .withIndex("by_pet", (q) => q.eq("petId", petId))
       .collect();
 
     const seenTodayKeys = new Map<string, (typeof allPetAdms)[number]>();
@@ -1064,7 +1083,7 @@ export const syncRoutineMedications = mutation({
           const scheduledIso = `${todayDateStr}T${timeStr}:00.000Z`;
           const newAdmId = await ctx.db.insert("medicationAdministrations", {
             medicationId: med._id,
-            petId: args.petId,
+            petId,
             scheduledAt: scheduledIso,
             quantity: schedule.quantityPerAdministration,
             status: "scheduled",
@@ -1129,11 +1148,43 @@ export const syncRoutineMedications = mutation({
       }
     }
 
+  return {
+    success: true,
+    autoAdministeredCount,
+    cleanedPhantomMedsCount,
+    cleanedOrphanAdmsCount,
+  };
+}
+
+export const syncRoutineMedications = mutation({
+  args: {
+    petId: v.id("pets"),
+    nowIso: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    return await runSyncRoutineMedicationsForPet(ctx, args.petId, args.nowIso);
+  },
+});
+
+/**
+ * Execução proativa em lote via Convex Cron (fuso America/Sao_Paulo).
+ */
+export const runProactiveRoutineSync = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const allPets = await ctx.db.query("pets").collect();
+    let totalAutoAdministered = 0;
+
+    for (const pet of allPets) {
+      const res = await runSyncRoutineMedicationsForPet(ctx, pet._id);
+      if (res && "autoAdministeredCount" in res && typeof res.autoAdministeredCount === "number") {
+        totalAutoAdministered += res.autoAdministeredCount;
+      }
+    }
+
     return {
-      success: true,
-      autoAdministeredCount,
-      cleanedPhantomMedsCount,
-      cleanedOrphanAdmsCount,
+      petsProcessed: allPets.length,
+      totalAutoAdministered,
     };
   },
 });

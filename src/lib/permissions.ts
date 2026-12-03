@@ -141,7 +141,7 @@ export function getRolePermissions(role: string): PermissionCheck {
         canViewOnly: false,
         canViewClinicalNotes: true,
         canAddClinicalNotes: false,
-        canViewPrivateVetNotes: false,
+        canViewPrivateVetNotes: true,
         canPrescribe: false,
         canApprovePrescriptions: false,
         canViewFinancials: false,

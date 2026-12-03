@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../convex/_generated/api";
 import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import { checkPetPermission, resolveActorUserId } from "@/lib/routeAuth";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -13,18 +14,15 @@ export async function GET(request: Request) {
   const petId = searchParams.get("petId");
 
   try {
-    let targetPetId = petId;
-    if (!targetPetId) {
-      const allPets = await convex.query(api.pets.listAll);
-      targetPetId = allPets[0]?._id;
-    }
-
-    if (!targetPetId) {
-      return NextResponse.json({ pending: [], history: [] });
+    if (!petId) {
+      return NextResponse.json(
+        { error: "petId é obrigatório." },
+        { status: 400 }
+      );
     }
 
     const { pending, history } = await convex.query(api.medications.listPrescriptions, {
-      petId: targetPetId as any,
+      petId: petId as any,
     });
 
     return NextResponse.json({ pending: pending || [], history: history || [] });
@@ -54,10 +52,28 @@ export async function POST(request: Request) {
       clinicalNotes,
     } = body;
 
-    if (!petId || !prescribedById || !name) {
+    const { userId: effectiveActorId } = resolveActorUserId(
+      request,
+      prescribedById
+    );
+
+    if (!petId || !effectiveActorId || !name) {
       return NextResponse.json(
         { error: "petId, prescribedById e name são obrigatórios" },
         { status: 400 }
+      );
+    }
+
+    const permCheck = await checkPetPermission(
+      convex,
+      String(petId),
+      effectiveActorId,
+      "canPrescribe"
+    );
+    if (!permCheck.allowed) {
+      return NextResponse.json(
+        { error: "Seu papel não possui permissão para prescrever medicamentos." },
+        { status: 403 }
       );
     }
 
@@ -65,7 +81,7 @@ export async function POST(request: Request) {
 
     const medId = await convex.mutation(api.medications.create, {
       petId: petId as any,
-      userId: prescribedById as any,
+      userId: effectiveActorId as any,
       name: name.trim(),
       activeIngredient: activeIngredient || undefined,
       presentation: presentation || undefined,
@@ -84,7 +100,7 @@ export async function POST(request: Request) {
     await notifyPetMembersOnWhatsApp({
       convex,
       petId: String(petId),
-      actorUserId: String(prescribedById),
+      actorUserId: String(effectiveActorId),
       category: "medications",
       summary: `🩺 *Nova Prescrição Médica:* ${name.trim()}${
         dosage ? ` (${dosage})` : ""
@@ -113,7 +129,9 @@ export async function PATCH(request: Request) {
       notes,
     } = body;
 
-    if (!medicationId || !action || !userId) {
+    const { userId: effectiveUserId } = resolveActorUserId(request, userId);
+
+    if (!medicationId || !action || !effectiveUserId) {
       return NextResponse.json(
         { error: "medicationId, action e userId são obrigatórios" },
         { status: 400 }
@@ -123,7 +141,7 @@ export async function PATCH(request: Request) {
     if (action === "approve") {
       const res = await convex.mutation(api.medications.approvePrescription, {
         medicationId: medicationId as any,
-        userId: userId as any,
+        userId: effectiveUserId as any,
         initialStockQuantity: Number(initialStockQuantity) || 0,
       });
 
@@ -131,7 +149,7 @@ export async function PATCH(request: Request) {
         await notifyPetMembersOnWhatsApp({
           convex,
           petId: String(res.petId),
-          actorUserId: String(userId),
+          actorUserId: String(effectiveUserId),
           category: "medications",
           summary: `✅ *Prescrição Aprovada:* ${res.medicationName || "Medicamento"} ativado na rotina`,
         });
@@ -144,7 +162,7 @@ export async function PATCH(request: Request) {
     } else if (action === "reject") {
       const res = await convex.mutation(api.medications.rejectPrescription, {
         medicationId: medicationId as any,
-        userId: userId as any,
+        userId: effectiveUserId as any,
         notes: notes || undefined,
       });
 
@@ -152,7 +170,7 @@ export async function PATCH(request: Request) {
         await notifyPetMembersOnWhatsApp({
           convex,
           petId: String(res.petId),
-          actorUserId: String(userId),
+          actorUserId: String(effectiveUserId),
           category: "medications",
           summary: `❌ *Prescrição Recusada:* ${res.medicationName || "Medicamento"}${
             notes ? ` (${notes})` : ""

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
 import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import { resolveActorUserId } from "@/lib/routeAuth";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -13,15 +14,13 @@ export async function GET(request: Request) {
   const petId = searchParams.get("petId");
 
   try {
-    let targetPetId = petId;
-    if (!targetPetId) {
-      const allPets = await convex.query(api.pets.listAll);
-      targetPetId = allPets[0]?._id;
+    if (!petId) {
+      return NextResponse.json(
+        { error: "petId é obrigatório." },
+        { status: 400 }
+      );
     }
-
-    if (!targetPetId) {
-      return NextResponse.json({ medications: [], administrationsToday: [] });
-    }
+    const targetPetId = petId;
 
     try {
       await convex.mutation(api.medications.syncRoutineMedications, {
@@ -232,6 +231,7 @@ export async function PATCH(request: Request) {
   try {
     const body = await request.json();
     const { administrationId, status, userId, notes } = body;
+    const { userId: effectiveUserId } = resolveActorUserId(request, userId);
 
     if (!administrationId || !status) {
       return NextResponse.json(
@@ -240,9 +240,16 @@ export async function PATCH(request: Request) {
       );
     }
 
+    if (!effectiveUserId) {
+      return NextResponse.json(
+        { error: "Autenticação obrigatória para registrar administração." },
+        { status: 401 }
+      );
+    }
+
     const result = await convex.mutation(api.medications.administer, {
       administrationId: administrationId as any,
-      userId: userId ? (userId as any) : undefined,
+      userId: effectiveUserId as any,
       status,
       notes: notes || undefined,
     });
@@ -251,7 +258,7 @@ export async function PATCH(request: Request) {
       await notifyPetMembersOnWhatsApp({
         convex,
         petId: String(result.petId),
-        actorUserId: userId ? String(userId) : undefined,
+        actorUserId: String(effectiveUserId),
         category: "medications",
         summary: `💊 *Dose ${
           status === "skipped" ? "Pulada / Não Administrada" : "Administrada"

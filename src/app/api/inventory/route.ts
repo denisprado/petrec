@@ -14,15 +14,13 @@ export async function GET(request: Request) {
   const petId = searchParams.get("petId");
 
   try {
-    let targetPetId = petId;
-    if (!targetPetId) {
-      const allPets = await convex.query(api.pets.listAll);
-      targetPetId = allPets[0]?._id;
+    if (!petId) {
+      return NextResponse.json(
+        { error: "petId é obrigatório." },
+        { status: 400 }
+      );
     }
-
-    if (!targetPetId) {
-      return NextResponse.json({ items: [] });
-    }
+    const targetPetId = petId;
 
     const items = await convex.query(api.inventory.listByPet, {
       petId: targetPetId as any,

@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../convex/_generated/api";
@@ -50,12 +51,47 @@ export async function GET(request: Request) {
   return new Response("Forbidden", { status: 403 });
 }
 
+function verifyMetaWebhookSignature(
+  rawBody: string,
+  signatureHeader: string | null,
+  appSecret: string
+): boolean {
+  if (!signatureHeader || !signatureHeader.startsWith("sha256=")) {
+    return false;
+  }
+  const providedHex = signatureHeader.slice("sha256=".length).trim();
+  const expectedHex = createHmac("sha256", appSecret)
+    .update(rawBody, "utf8")
+    .digest("hex");
+
+  const providedBuf = Buffer.from(providedHex, "utf8");
+  const expectedBuf = Buffer.from(expectedHex, "utf8");
+  if (providedBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(providedBuf, expectedBuf);
+}
+
 /**
  * POST: Recepção de mensagens reais recebidas pelo WhatsApp da Meta Cloud API.
  */
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const rawBody = await request.text();
+    const appSecret = process.env.WHATSAPP_APP_SECRET;
+    if (appSecret) {
+      const signatureHeader = request.headers.get("x-hub-signature-256");
+      if (!verifyMetaWebhookSignature(rawBody, signatureHeader, appSecret)) {
+        console.warn("[WhatsApp Webhook] Assinatura HMAC X-Hub-Signature-256 inválida.");
+        return new Response("Forbidden", { status: 403 });
+      }
+    } else {
+      console.warn(
+        "[WhatsApp Webhook] WHATSAPP_APP_SECRET não configurado; validação HMAC ignorada."
+      );
+    }
+
+    const body = rawBody ? JSON.parse(rawBody) : {};
 
     if (body.object === "whatsapp_business_account" && Array.isArray(body.entry)) {
       for (const entry of body.entry) {

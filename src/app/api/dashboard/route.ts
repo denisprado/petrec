@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
 import { calculateStockForecast } from "@/lib/stockCalculation";
+import { parseSafeDate } from "@/lib/dateUtils";
 import { differenceInCalendarDays, startOfDay } from "date-fns";
 import { checkAndSendLowStockAlerts } from "@/lib/whatsappNotifier";
 
@@ -159,7 +160,9 @@ export async function GET(request: Request) {
     const upcomingVaccines = vaccinations
       .filter((v: any) => v.nextDueDate)
       .map((v: any) => {
-        const daysUntil = differenceInCalendarDays(new Date(v.nextDueDate), today);
+        const parsedDue = parseSafeDate(v.nextDueDate);
+        if (!parsedDue) return null;
+        const daysUntil = differenceInCalendarDays(parsedDue, today);
         return {
           ...v,
           daysUntil,
@@ -167,7 +170,7 @@ export async function GET(request: Request) {
           isOverdue: daysUntil < 0,
         };
       })
-      .filter((v: any) => v.isUpcoming || v.isOverdue);
+      .filter((v: any) => v && (v.isUpcoming || v.isOverdue));
 
     const multiPetStatus = allPets.map((p) => ({
       id: p._id,
@@ -191,9 +194,10 @@ export async function GET(request: Request) {
           ...adm,
           id: adm._id,
         })),
-        appointments: appointments.filter(
-          (a: any) => differenceInCalendarDays(new Date(a.date), today) === 0
-        ),
+        appointments: appointments.filter((a: any) => {
+          const parsedDate = parseSafeDate(a.date);
+          return parsedDate ? differenceInCalendarDays(parsedDate, today) === 0 : false;
+        }),
       },
       attention: {
         criticalStock: criticalStockItems,
@@ -212,9 +216,10 @@ export async function GET(request: Request) {
       },
       health: {
         vaccines: vaccinations,
-        upcomingAppointments: appointments.filter(
-          (a: any) => new Date(a.date) >= startOfDay(today)
-        ),
+        upcomingAppointments: appointments.filter((a: any) => {
+          const parsedDate = parseSafeDate(a.date);
+          return parsedDate ? parsedDate >= startOfDay(today) : false;
+        }),
       },
       inventory: stockForecasts,
       medications: (medications || []).map((m: any) => ({ ...m, id: m._id })),

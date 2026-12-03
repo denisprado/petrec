@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as crons from "../crons.js";
 import type * as files from "../files.js";
 import type * as health from "../health.js";
 import type * as inventory from "../inventory.js";
@@ -15,6 +16,7 @@ import type * as medications from "../medications.js";
 import type * as notificationPrefs from "../notificationPrefs.js";
 import type * as pets from "../pets.js";
 import type * as seed from "../seed.js";
+import type * as timeUtils from "../timeUtils.js";
 import type * as users from "../users.js";
 import type * as whatsapp from "../whatsapp.js";
 
@@ -25,6 +27,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  crons: typeof crons;
   files: typeof files;
   health: typeof health;
   inventory: typeof inventory;
@@ -32,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   notificationPrefs: typeof notificationPrefs;
   pets: typeof pets;
   seed: typeof seed;
+  timeUtils: typeof timeUtils;
   users: typeof users;
   whatsapp: typeof whatsapp;
 }>;

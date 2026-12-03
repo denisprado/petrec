@@ -2,6 +2,15 @@ import { query, mutation, MutationCtx } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 
+function sanitizeAuthor(author: any) {
+  if (!author) return null;
+  const { passwordHash: _passwordHash, ...safeAuthor } = author;
+  return {
+    ...safeAuthor,
+    id: author._id,
+  };
+}
+
 async function syncLatestPetWeight(ctx: MutationCtx, petId: Id<"pets">) {
   const remaining = await ctx.db
     .query("weightRecords")
@@ -44,7 +53,7 @@ export const getPetHealth = query({
     // Hydrate clinical notes author
     const notesWithAuthor = await Promise.all(
       clinicalNotes.map(async (n) => {
-        const author = await ctx.db.get(n.authorId);
+        const author = sanitizeAuthor(await ctx.db.get(n.authorId));
         return {
           ...n,
           id: n._id,
@@ -94,7 +103,7 @@ export const listClinicalNotes = query({
 
     return await Promise.all(
       filtered.map(async (n) => {
-        const author = await ctx.db.get(n.authorId);
+        const author = sanitizeAuthor(await ctx.db.get(n.authorId));
         return {
           ...n,
           id: n._id,

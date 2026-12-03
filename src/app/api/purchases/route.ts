@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
-import { getRolePermissions } from "@/lib/permissions";
 import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import { checkPetPermission, resolveActorUserId } from "@/lib/routeAuth";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -12,44 +12,42 @@ const convex = new ConvexHttpClient(
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const petId = searchParams.get("petId");
-  const userId = searchParams.get("userId");
+  const userIdParam = searchParams.get("userId");
 
   try {
-    let targetPetId = petId;
-    if (!targetPetId) {
-      const allPets = await convex.query(api.pets.listAll);
-      targetPetId = allPets[0]?._id;
+    if (!petId) {
+      return NextResponse.json(
+        { error: "petId é obrigatório." },
+        { status: 400 }
+      );
     }
 
-    if (!targetPetId) {
-      return NextResponse.json({ purchases: [], financialsBlocked: false });
-    }
-
-    // RBAC check
-    if (userId) {
-      const pet = await convex.query(api.pets.getById, {
-        petId: targetPetId as any,
+    const { userId: effectiveUserId } = resolveActorUserId(request, userIdParam);
+    if (!effectiveUserId) {
+      return NextResponse.json({
+        purchases: [],
+        financialsBlocked: true,
+        message: "Autenticação obrigatória para visualizar dados financeiros.",
       });
-      if (pet && (pet as any).members) {
-        const membership = (pet as any).members.find(
-          (m: any) => m.userId === userId
-        );
-        if (membership) {
-          const perms = getRolePermissions(membership.role);
-          if (!perms.canViewFinancials) {
-            return NextResponse.json({
-              purchases: [],
-              financialsBlocked: true,
-              message:
-                "Dados financeiros e valores de compra são restritos aos tutores.",
-            });
-          }
-        }
-      }
+    }
+
+    const permCheck = await checkPetPermission(
+      convex,
+      petId,
+      effectiveUserId,
+      "canViewFinancials"
+    );
+    if (!permCheck.allowed) {
+      return NextResponse.json({
+        purchases: [],
+        financialsBlocked: true,
+        message:
+          "Dados financeiros e valores de compra são restritos aos tutores.",
+      });
     }
 
     const purchases = await convex.query(api.inventory.listPurchases, {
-      petId: targetPetId as any,
+      petId: petId as any,
     });
 
     return NextResponse.json({ purchases, financialsBlocked: false });
@@ -63,32 +61,30 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { petId, userId, supplier, items, notes } = body;
+    const { userId: effectiveUserId } = resolveActorUserId(request, userId);
 
-    if (!petId || !userId || !items || !items.length) {
+    if (!petId || !effectiveUserId || !items || !items.length) {
       return NextResponse.json(
         { error: "Dados incompletos para registrar a compra" },
         { status: 400 }
       );
     }
 
-    // Validação de permissões
-    const pet = await convex.query(api.pets.getById, { petId: petId as any });
-    if (pet && (pet as any).members) {
-      const membership = (pet as any).members.find(
-        (m: any) => m.userId === userId
+    // Validação de permissões server-side
+    const permCheck = await checkPetPermission(
+      convex,
+      String(petId),
+      effectiveUserId,
+      "canRegisterPurchases"
+    );
+    if (!permCheck.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            "Seu papel não possui permissão para registrar compras financeiras.",
+        },
+        { status: 403 }
       );
-      if (membership) {
-        const perms = getRolePermissions(membership.role);
-        if (!perms.canRegisterPurchases) {
-          return NextResponse.json(
-            {
-              error:
-                "Seu papel não possui permissão para registrar compras financeiras.",
-            },
-            { status: 403 }
-          );
-        }
-      }
     }
 
     let total = 0;
@@ -108,7 +104,7 @@ export async function POST(request: Request) {
 
     const purchaseId = await convex.mutation(api.inventory.recordPurchaseFull, {
       petId: petId as any,
-      userId: userId as any,
+      userId: effectiveUserId as any,
       supplier: supplier || "Loja Pet",
       total,
       notes: notes || undefined,
@@ -118,7 +114,7 @@ export async function POST(request: Request) {
     await notifyPetMembersOnWhatsApp({
       convex,
       petId: String(petId),
-      actorUserId: String(userId),
+      actorUserId: String(effectiveUserId),
       category: "stock",
       summary: `🛒 *Nova Compra no Estoque:* ${
         supplier ? `${supplier} — ` : ""

@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
+import {
+  clearSessionCookie,
+  getSessionFromRequest,
+  setSessionCookie,
+} from "@/lib/session";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -19,22 +24,34 @@ function extractCleanError(error: unknown, fallback = "Erro ao processar autenti
 
 export async function GET(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const userId = searchParams.get("userId");
+    const session = getSessionFromRequest(request);
+    if (!session?.userId) {
+      return NextResponse.json({
+        users: [],
+        currentUser: null,
+      });
+    }
 
-    const users = await convex.query(api.users.list, {});
-    const currentUser = userId
-      ? users.find((u: any) => (u._id || u.id) === userId) || null
-      : null;
+    const currentUser = await convex
+      .query(api.users.getById, { userId: session.userId as any })
+      .catch(() => null);
+
+    if (!currentUser) {
+      const res = NextResponse.json({
+        users: [],
+        currentUser: null,
+      });
+      return clearSessionCookie(res);
+    }
 
     return NextResponse.json({
-      users,
+      users: [currentUser],
       currentUser,
     });
   } catch (error) {
     console.error("GET /api/auth error:", error);
     return NextResponse.json(
-      { error: extractCleanError(error, "Erro ao buscar usuários.") },
+      { error: extractCleanError(error, "Erro ao buscar sessão autenticada.") },
       { status: 500 }
     );
   }
@@ -44,6 +61,11 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { action } = body || {};
+
+    if (action === "logout") {
+      const res = NextResponse.json({ success: true });
+      return clearSessionCookie(res);
+    }
 
     if (action === "login") {
       const { email, password, inviteCode } = body;
@@ -60,12 +82,18 @@ export async function POST(request: Request) {
         inviteCode: inviteCode ? String(inviteCode) : undefined,
       });
 
-      const users = await convex.query(api.users.list, {});
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         user,
-        users,
+        users: user ? [user] : [],
       });
+      if (user?.id || (user as any)?._id) {
+        setSessionCookie(res, {
+          id: String(user.id || (user as any)._id),
+          email: String(user.email || email),
+        });
+      }
+      return res;
     }
 
     if (action === "register") {
@@ -76,7 +104,6 @@ export async function POST(request: Request) {
         whatsappPhoneNumber,
         avatar,
         roleDescription,
-        linkToExistingPetsRole,
         inviteCode,
       } = body;
 
@@ -94,18 +121,21 @@ export async function POST(request: Request) {
         whatsappPhoneNumber: whatsappPhoneNumber ? String(whatsappPhoneNumber) : undefined,
         avatar: avatar ? String(avatar) : undefined,
         roleDescription: roleDescription ? String(roleDescription) : undefined,
-        linkToExistingPetsRole: linkToExistingPetsRole
-          ? String(linkToExistingPetsRole)
-          : undefined,
         inviteCode: inviteCode ? String(inviteCode) : undefined,
       });
 
-      const users = await convex.query(api.users.list, {});
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         user,
-        users,
+        users: user ? [user] : [],
       });
+      if (user?.id || (user as any)?._id) {
+        setSessionCookie(res, {
+          id: String(user.id || (user as any)._id),
+          email: String(user.email || email),
+        });
+      }
+      return res;
     }
 
     if (action === "update_profile") {
@@ -119,15 +149,31 @@ export async function POST(request: Request) {
         newPassword,
       } = body;
 
-      if (!userId || !name) {
+      const session = getSessionFromRequest(request);
+      if (!session?.userId) {
         return NextResponse.json(
-          { error: "ID do usuário e nome são obrigatórios." },
+          { error: "Sessão expirada ou não autenticada. Faça login novamente." },
+          { status: 401 }
+        );
+      }
+
+      const targetUserId = userId ? String(userId) : session.userId;
+      if (session.userId !== targetUserId) {
+        return NextResponse.json(
+          { error: "Sem permissão para alterar o perfil de outro usuário." },
+          { status: 401 }
+        );
+      }
+
+      if (!name) {
+        return NextResponse.json(
+          { error: "Nome é obrigatório." },
           { status: 400 }
         );
       }
 
       const user = await convex.mutation(api.users.updateProfile, {
-        userId: userId as any,
+        userId: targetUserId as any,
         name: String(name),
         email: email !== undefined ? String(email) : undefined,
         avatar: avatar !== undefined ? String(avatar) : undefined,
@@ -138,12 +184,18 @@ export async function POST(request: Request) {
         newPassword: newPassword ? String(newPassword) : undefined,
       });
 
-      const users = await convex.query(api.users.list, {});
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         user,
-        users,
+        users: user ? [user] : [],
       });
+      if (user?.id || (user as any)?._id) {
+        setSessionCookie(res, {
+          id: String(user.id || (user as any)._id),
+          email: String(user.email || session.email),
+        });
+      }
+      return res;
     }
 
     return NextResponse.json(

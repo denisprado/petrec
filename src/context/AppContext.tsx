@@ -150,6 +150,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
+    fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "logout" }),
+    }).catch(() => {});
     setIsAuthenticated(false);
     setShowLandingPage(true);
     setPets([]);
@@ -177,12 +182,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // 1. Inicialização ao montar o App: valida sessão salva no servidor sem auto-login demo
+  // 1. Inicialização ao montar o App: valida sessão assinada (cookie HttpOnly) no servidor
   useEffect(() => {
     async function init() {
       try {
         let initialPetId = "";
-        let savedAuthUser: AppUser | null = null;
         let urlInviteCode = "";
 
         if (typeof window !== "undefined") {
@@ -190,38 +194,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           urlInviteCode =
             (searchParams.get("convite") || searchParams.get("invite") || "").trim();
           initialPetId = localStorage.getItem("petrec_active_pet_id") || "";
-          const rawAuth = localStorage.getItem("petrec_auth_user");
-          if (rawAuth) {
-            try {
-              const parsed = JSON.parse(rawAuth);
-              if (parsed?.id && parsed?.email) {
-                savedAuthUser = parsed;
-              }
-            } catch {
-              savedAuthUser = null;
-            }
-          }
         }
 
-        if (!savedAuthUser?.id) {
-          setIsAuthenticated(false);
-          setCurrentUserState(GUEST_USER);
-          setPets([]);
-          setActivePetIdState("");
-          if (urlInviteCode) {
-            setPendingInviteCode(urlInviteCode);
-            setAuthModalTab("register");
-            setAuthModalOpen(true);
-          }
-          isInitializedRef.current = true;
-          setIsAuthLoading(false);
-          return;
-        }
-
-        // Verificar se o usuário salvo realmente existe no Convex
-        const authRes = await fetch(
-          `/api/auth?userId=${encodeURIComponent(savedAuthUser.id)}`
-        ).catch(() => null);
+        // Cookie HttpOnly é a fonte de verdade da sessão no servidor
+        const authRes = await fetch("/api/auth").catch(() => null);
 
         let verifiedUser: AppUser | null = null;
         if (authRes && authRes.ok) {
@@ -245,6 +221,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setCurrentUserState(GUEST_USER);
           setPets([]);
           setActivePetIdState("");
+          if (urlInviteCode) {
+            setPendingInviteCode(urlInviteCode);
+            setAuthModalTab("register");
+            setAuthModalOpen(true);
+          }
           isInitializedRef.current = true;
           setIsAuthLoading(false);
           return;

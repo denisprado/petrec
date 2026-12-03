@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
+import { checkPetPermission, resolveActorUserId } from "@/lib/routeAuth";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -137,6 +138,22 @@ export async function PUT(request: Request) {
       );
     }
 
+    const { userId: actorUserId } = resolveActorUserId(request, body.userId);
+    if (actorUserId) {
+      const permCheck = await checkPetPermission(
+        convex,
+        String(targetPetId),
+        actorUserId,
+        "canEditPet"
+      );
+      if (!permCheck.allowed) {
+        return NextResponse.json(
+          { error: "Seu papel não possui permissão para editar este pet." },
+          { status: 403 }
+        );
+      }
+    }
+
     const parsedWeight =
       weight !== undefined && weight !== null && weight !== ""
         ? parseFloat(weight)
@@ -171,12 +188,29 @@ export async function DELETE(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const petId = searchParams.get("petId");
+    const userIdParam = searchParams.get("userId");
 
     if (!petId) {
       return NextResponse.json(
         { error: "petId é obrigatório para exclusão." },
         { status: 400 }
       );
+    }
+
+    const { userId: actorUserId } = resolveActorUserId(request, userIdParam);
+    if (actorUserId) {
+      const permCheck = await checkPetPermission(
+        convex,
+        String(petId),
+        actorUserId,
+        "canDeletePet"
+      );
+      if (!permCheck.allowed) {
+        return NextResponse.json(
+          { error: "Apenas o proprietário principal pode excluir este pet." },
+          { status: 403 }
+        );
+      }
     }
 
     await convex.mutation(api.pets.remove, {
