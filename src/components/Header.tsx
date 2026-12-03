@@ -92,7 +92,7 @@ export function Header() {
   const currentRoleInfo = roleLabels[userRole] || roleLabels.viewer;
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs">
+    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/80 shadow-sm">
       <div className="max-w-6xl mx-auto px-4 py-2.5 sm:py-3">
         <div className="flex items-center justify-between gap-2">
           {/* Logo & Pet Selector (apenas autenticado) */}
@@ -104,13 +104,13 @@ export function Header() {
                   setShowLandingPage(false);
                 }
               }}
-              className="flex items-center gap-2 font-black text-slate-900 tracking-tight hover:opacity-90 transition-opacity"
+              className="flex items-center gap-2 font-black text-stone-900 tracking-tight hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-xl"
             >
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white shadow-md shadow-emerald-500/20">
-                <PawPrint className="w-5 h-5 fill-current" />
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white shadow-md shadow-brand-500/20">
+                <PawPrint aria-hidden="true" className="w-5 h-5 fill-current" />
               </div>
               <span className="text-xl">
-                Pet<span className="text-emerald-600">Rec</span>
+                Pet<span className="text-brand-700">Rec</span>
               </span>
             </Link>
 
@@ -216,13 +216,28 @@ export function Header() {
 
           {/* Direita: Visitante (CTAs) ou Usuário Autenticado */}
           {!isAuthLoading && !isAuthenticated ? (
-            <div className="flex items-center gap-2 sm:gap-4">
-              <nav className="hidden md:flex items-center gap-5 text-xs font-bold text-slate-600">
-                <a href="#funcionalidades" className="hover:text-emerald-700 transition">
-                  Funcionalidades
+            <div className="flex items-center gap-2 sm:gap-5">
+              <nav
+                aria-label="Navegação da página inicial"
+                className="hidden md:flex items-center gap-6 text-sm font-semibold text-stone-700"
+              >
+                <a
+                  href="#funcionalidades"
+                  className="hover:text-brand-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-md px-1 py-0.5"
+                >
+                  Recursos
                 </a>
-                <a href="#como-funciona" className="hover:text-emerald-700 transition">
-                  Como Funciona
+                <a
+                  href="#como-funciona"
+                  className="hover:text-brand-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-md px-1 py-0.5"
+                >
+                  Como começar
+                </a>
+                <a
+                  href="#privacidade"
+                  className="hover:text-brand-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-md px-1 py-0.5"
+                >
+                  Privacidade
                 </a>
               </nav>
 
@@ -230,18 +245,18 @@ export function Header() {
                 <button
                   type="button"
                   onClick={() => openAuthModal("login")}
-                  className="px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-bold text-stone-700 hover:bg-stone-100 border border-stone-300 rounded-xl transition flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
+                  <LogIn aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Entrar</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => openAuthModal("register")}
-                  className="px-3 py-1.5 sm:px-4 sm:py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 sm:px-4 sm:py-2 text-xs font-bold bg-brand-700 hover:bg-brand-800 text-white rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>Criar Conta</span>
+                  <UserPlus aria-hidden="true" className="w-3.5 h-3.5" />
+                  <span>Criar conta</span>
                 </button>
               </div>
             </div>
@@ -253,7 +268,7 @@ export function Header() {
                     setUserMenuOpen(!userMenuOpen);
                     setPetMenuOpen(false);
                   }}
-                  className="flex items-center gap-2 px-2.5 py-1 bg-white hover:bg-slate-50 rounded-xl border border-slate-200 shadow-2xs transition cursor-pointer"
+                  className="flex items-center gap-2 px-2.5 py-1 bg-white hover:bg-slate-50 rounded-xl border border-slate-200 shadow-sm transition cursor-pointer"
                   title="Gerenciar conta e perfil"
                 >
                   <img
@@ -370,6 +385,34 @@ export function Header() {
         </div>
       </div>
 
+      {!isAuthLoading && !isAuthenticated && (
+        <div className="md:hidden border-t border-stone-200/70 bg-surface-warm/90">
+          <nav
+            aria-label="Seções da página"
+            className="max-w-6xl mx-auto px-4 flex items-center gap-5 overflow-x-auto"
+          >
+            <a
+              href="#funcionalidades"
+              className="min-h-[44px] flex items-center shrink-0 text-xs font-semibold text-stone-700 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-md"
+            >
+              Recursos
+            </a>
+            <a
+              href="#como-funciona"
+              className="min-h-[44px] flex items-center shrink-0 text-xs font-semibold text-stone-700 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-md"
+            >
+              Como começar
+            </a>
+            <a
+              href="#privacidade"
+              className="min-h-[44px] flex items-center shrink-0 text-xs font-semibold text-stone-700 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:rounded-md"
+            >
+              Privacidade
+            </a>
+          </nav>
+        </div>
+      )}
+
       {/* Backdrop transparente para fechar dropdowns ao clicar fora */}
       {(petMenuOpen || userMenuOpen) && (
         <div
@@ -392,7 +435,7 @@ export function Header() {
 
       {/* Modal Rápido: Vincular Pet por Código ou ID */}
       {isAuthenticated && showJoinPetModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
