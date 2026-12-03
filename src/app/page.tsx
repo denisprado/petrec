@@ -1,40 +1,40 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { useApp } from "@/context/AppContext";
-import { StockForecastBadge } from "@/components/StockForecastBadge";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { format } from "date-fns";
+import { ptBR } from "date-fns/locale";
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Pill,
-  ShoppingCart,
-  Calendar,
-  Utensils,
-  ChevronRight,
-  ShieldCheck,
-  Plus,
-  TrendingDown,
-  History,
-  Activity,
-  Heart,
-  Syringe,
-  Sparkles,
-  Settings,
   Edit2,
+  Plus,
+  RefreshCw,
+  Settings,
+  ShoppingCart,
+  Sparkles,
+  Square,
+  Utensils,
   X,
-  RotateCcw,
-  MessageCircle,
-  ExternalLink,
-  Smartphone,
-  KeyRound,
 } from "lucide-react";
-import Link from "next/link";
-import { format, isValid } from "date-fns";
-import { ptBR } from "date-fns/locale";
+import { useApp } from "@/context/AppContext";
+import { StockForecastBadge } from "@/components/StockForecastBadge";
 import { PetModal } from "@/components/PetModal";
 import { LandingPage } from "@/components/LandingPage";
+import { UserAvatar } from "@/components/dashboard/UserAvatar";
+import { DashboardOnboarding } from "@/components/dashboard/DashboardOnboarding";
+import {
+  FeedingExceptionModal,
+  SkipMedicationModal,
+} from "@/components/dashboard/ExceptionModals";
 import { formatSafeDate } from "@/lib/dateUtils";
+
+interface FeedbackToast {
+  type: "success" | "error";
+  text: string;
+}
 
 function safeFormat(dateVal: any, formatPattern: string, options?: any): string {
   return formatSafeDate(dateVal, formatPattern, options);
@@ -63,27 +63,42 @@ export default function DashboardPage() {
   } = useApp();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
-  const [actionSuccessMessage, setActionSuccessMessage] = useState<string | null>(null);
+  const [feedbackToast, setFeedbackToast] = useState<FeedbackToast | null>(null);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+
   const [showNewPetModal, setShowNewPetModal] = useState(false);
   const [showEditPetModal, setShowEditPetModal] = useState(false);
-  const [onboardingPhone, setOnboardingPhone] = useState("");
-  const [connectingOnboardingWa, setConnectingOnboardingWa] = useState(false);
-  const [joinCode, setJoinCode] = useState("");
-  const [joiningByCode, setJoiningByCode] = useState(false);
-  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
 
-  // Estados de Exceção (Modo Por Exceção / Regular)
   const [feedingExceptionModalOpen, setFeedingExceptionModalOpen] = useState(false);
   const [selectedRacaoForException, setSelectedRacaoForException] = useState<any>(null);
-  const [exceptionGrams, setExceptionGrams] = useState<number>(200);
-  const [exceptionReason, setExceptionReason] = useState<string>("Jejum para exames");
-  const [customExceptionReason, setCustomExceptionReason] = useState<string>("");
 
   const [skipMedModalOpen, setSkipMedModalOpen] = useState(false);
   const [selectedAdmToSkip, setSelectedAdmToSkip] = useState<any>(null);
-  const [skipMedReason, setSkipMedReason] = useState<string>("Vomitou / recusou o medicamento");
-  const [customSkipReason, setCustomSkipReason] = useState<string>("");
+
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showFeedback = useCallback((type: "success" | "error", text: string) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setFeedbackToast({ type, text });
+    toastTimerRef.current = setTimeout(() => {
+      setFeedbackToast(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const firstName = currentUser?.name?.trim().split(/\s+/)[0] || "Tutor";
 
   // Carregar dados agregados do dashboard apenas quando autenticado
   useEffect(() => {
@@ -96,23 +111,34 @@ export default function DashboardPage() {
       }
 
       setLoading(true);
+      setLoadError(null);
       try {
         const queryParams = new URLSearchParams();
         queryParams.set("userId", currentUser.id);
         if (activePetId) queryParams.set("petId", activePetId);
 
         const res = await fetch(`/api/dashboard?${queryParams.toString()}`);
-        if (res.ok) {
-          const json = await res.json();
+        if (!res.ok) {
+          const json = await res.json().catch(() => null);
           if (!isCancelled) {
-            setData(json);
-            if (!activePetId && json.activePet?.id) {
-              setActivePetId(json.activePet.id);
-            }
+            setLoadError(
+              json?.error || "Não foi possível carregar os dados do painel agora."
+            );
+          }
+          return;
+        }
+
+        const json = await res.json();
+        if (!isCancelled) {
+          setData(json);
+          if (!activePetId && json.activePet?.id) {
+            setActivePetId(json.activePet.id);
           }
         }
-      } catch (err) {
-        console.error("Erro ao carregar dashboard:", err);
+      } catch {
+        if (!isCancelled) {
+          setLoadError("Falha de conexão ao carregar o painel. Tente novamente.");
+        }
       } finally {
         if (!isCancelled) {
           setLoading(false);
@@ -125,14 +151,16 @@ export default function DashboardPage() {
     return () => {
       isCancelled = true;
     };
-  }, [activePetId, currentUser?.id, isAuthenticated, refreshTrigger]);
+  }, [activePetId, currentUser?.id, isAuthenticated, refreshTrigger, setActivePetId]);
 
-  // Ação de administrar medicamento hoje
+  // Ação de administrar ou pular medicamento hoje
   const handleAdminister = async (
     administrationId: string,
     status: "administered" | "skipped",
     notes?: string
-  ) => {
+  ): Promise<string | null> => {
+    if (!currentUser?.id) return "Sessão expirada. Entre novamente para continuar.";
+    setBusyActionKey(administrationId);
     try {
       const res = await fetch("/api/medications", {
         method: "PATCH",
@@ -144,23 +172,38 @@ export default function DashboardPage() {
           userId: currentUser.id,
         }),
       });
+      const json = await res.json().catch(() => null);
 
-      if (res.ok) {
-        setActionSuccessMessage(
-          status === "administered"
-            ? `✓ Medicamento registrado por ${currentUser.name.split(" ")[0]}!`
-            : `⚠️ Dose marcada como pulada! Estoque de comprimidos preservado/estornado.`
-        );
-        setTimeout(() => setActionSuccessMessage(null), 4000);
-        triggerRefresh();
+      if (!res.ok) {
+        const errText =
+          json?.error || "Não foi possível atualizar a dose do medicamento.";
+        showFeedback("error", errText);
+        return errText;
       }
-    } catch (err) {
-      console.error(err);
+
+      showFeedback(
+        "success",
+        status === "administered"
+          ? `Medicamento registrado por ${firstName}.`
+          : "Dose marcada como pulada. Estoque de comprimidos preservado."
+      );
+      triggerRefresh();
+      return null;
+    } catch {
+      const errText = "Falha de conexão ao atualizar a dose do medicamento.";
+      showFeedback("error", errText);
+      return errText;
+    } finally {
+      setBusyActionKey(null);
     }
   };
 
   // Alternar Modo de Rotina (Manual vs Por Exceção)
-  const handleToggleRoutineMode = async (newMode: "manual" | "automatic_by_exception") => {
+  const handleToggleRoutineMode = async (
+    newMode: "manual" | "automatic_by_exception"
+  ) => {
+    if (!currentUser?.id || !activePetId || busyActionKey === "routine_mode") return;
+    setBusyActionKey("routine_mode");
     try {
       const res = await fetch("/api/inventory", {
         method: "POST",
@@ -172,77 +215,87 @@ export default function DashboardPage() {
           userId: currentUser.id,
         }),
       });
-      if (res.ok) {
-        setActionSuccessMessage(
-          newMode === "automatic_by_exception"
-            ? "🔄 Modo por Exceção Ativado! Rações e remédios são consumidos automaticamente."
-            : "✍️ Modo Manual Ativado! Estoque deduzido apenas quando você confirmar."
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        showFeedback(
+          "error",
+          json?.error || "Não foi possível alterar o modo de rotina."
         );
-        setTimeout(() => setActionSuccessMessage(null), 4000);
-        triggerRefresh();
+        return;
       }
-    } catch (err) {
-      console.error(err);
+
+      showFeedback(
+        "success",
+        newMode === "automatic_by_exception"
+          ? "Modo por Exceção ativado: rações e remédios seguem a rotina automaticamente."
+          : "Modo Manual ativado: o estoque será reduzido apenas quando você registrar."
+      );
+      triggerRefresh();
+    } catch {
+      showFeedback("error", "Falha de conexão ao alterar o modo de rotina.");
+    } finally {
+      setBusyActionKey(null);
     }
   };
 
   // Registrar Exceção de Alimentação (não comeu / jejum)
-  const handleFeedingExceptionSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedRacaoForException) return;
-
-    const finalReason =
-      exceptionReason === "Outro"
-        ? customExceptionReason.trim() || "Exceção de alimentação"
-        : exceptionReason;
-
+  const handleFeedingExceptionSubmit = async (
+    grams: number,
+    reason: string
+  ): Promise<string | null> => {
+    if (!selectedRacaoForException || !currentUser?.id) {
+      return "Selecione uma ração válida para registrar a exceção.";
+    }
     try {
       const res = await fetch("/api/inventory", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "feeding_exception",
-          inventoryItemId: selectedRacaoForException.id || selectedRacaoForException._id,
-          quantityNotConsumed: Number(exceptionGrams),
-          reason: finalReason,
+          inventoryItemId:
+            selectedRacaoForException.id || selectedRacaoForException._id,
+          quantityNotConsumed: grams,
+          reason,
           userId: currentUser.id,
           petId: activePetId,
         }),
       });
-
-      if (res.ok) {
-        setActionSuccessMessage(
-          `⚠️ Exceção registrada: +${exceptionGrams}g de ${selectedRacaoForException.name} mantidos no estoque (${finalReason}).`
-        );
-        setTimeout(() => setActionSuccessMessage(null), 4000);
-        setFeedingExceptionModalOpen(false);
-        triggerRefresh();
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        return json?.error || "Não foi possível registrar a exceção de alimentação.";
       }
-    } catch (err) {
-      console.error(err);
+
+      showFeedback(
+        "success",
+        `Exceção registrada: +${grams}g de ${selectedRacaoForException.name} mantidos no estoque (${reason}).`
+      );
+      setFeedingExceptionModalOpen(false);
+      setSelectedRacaoForException(null);
+      triggerRefresh();
+      return null;
+    } catch {
+      return "Falha de conexão ao registrar a exceção de alimentação.";
     }
   };
 
   // Confirmar Pulo de Dose com Motivo
-  const handleConfirmSkipMed = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedAdmToSkip) return;
-
-    const finalReason =
-      skipMedReason === "Outro"
-        ? customSkipReason.trim() || "Dose pulada pelo tutor"
-        : skipMedReason;
-
-    try {
-      await handleAdminister(selectedAdmToSkip.id, "skipped", finalReason);
-      setSkipMedModalOpen(false);
-    } catch (err) {
-      console.error(err);
+  const handleConfirmSkipMed = async (reason: string): Promise<string | null> => {
+    if (!selectedAdmToSkip) {
+      return "Dose selecionada não encontrada.";
     }
+    const err = await handleAdminister(selectedAdmToSkip.id, "skipped", reason);
+    if (!err) {
+      setSkipMedModalOpen(false);
+      setSelectedAdmToSkip(null);
+    }
+    return err;
   };
 
   // Registrar consumo rápido de ração
   const handleQuickMeal = async (itemId: string, grams: number) => {
+    if (!currentUser?.id) return;
+    const actionKey = `meal_${itemId}_${grams}`;
+    setBusyActionKey(actionKey);
     try {
       const res = await fetch("/api/inventory", {
         method: "POST",
@@ -256,22 +309,37 @@ export default function DashboardPage() {
           notes: "Refeição diária registrada via dashboard",
         }),
       });
+      const json = await res.json().catch(() => null);
 
-      if (res.ok) {
-        setActionSuccessMessage(`✓ Refeição (${grams}g) registrada por ${currentUser.name.split(" ")[0]}!`);
-        setTimeout(() => setActionSuccessMessage(null), 4000);
-        triggerRefresh();
+      if (!res.ok) {
+        showFeedback(
+          "error",
+          json?.error || "Não foi possível registrar a refeição no estoque."
+        );
+        return;
       }
-    } catch (err) {
-      console.error(err);
+
+      showFeedback("success", `Refeição (${grams}g) registrada por ${firstName}.`);
+      triggerRefresh();
+    } catch {
+      showFeedback("error", "Falha de conexão ao registrar a refeição.");
+    } finally {
+      setBusyActionKey(null);
     }
   };
 
   if (isAuthLoading) {
     return (
-      <div className="max-w-6xl mx-auto px-4 py-16 text-center">
-        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 mb-3" />
-        <p className="text-slate-500 font-medium text-sm">Verificando sessão...</p>
+      <div
+        role="status"
+        aria-live="polite"
+        className="max-w-6xl mx-auto px-4 py-16 text-center"
+      >
+        <div
+          aria-hidden="true"
+          className="inline-block animate-spin motion-reduce:animate-none rounded-full h-8 w-8 border-2 border-stone-200 border-b-brand-700 mb-3"
+        />
+        <p className="text-stone-700 font-medium text-sm">Verificando sessão...</p>
       </div>
     );
   }
@@ -282,267 +350,103 @@ export default function DashboardPage() {
 
   if (loading && !data) {
     return (
-      <div className="max-w-6xl mx-auto px-4 py-8 text-center">
-        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 mb-3" />
-        <p className="text-slate-500 font-medium text-sm">Carregando painel de cuidados...</p>
+      <div
+        role="status"
+        aria-live="polite"
+        className="max-w-6xl mx-auto px-4 py-12 text-center"
+      >
+        <div
+          aria-hidden="true"
+          className="inline-block animate-spin motion-reduce:animate-none rounded-full h-8 w-8 border-2 border-stone-200 border-b-brand-700 mb-3"
+        />
+        <p className="text-stone-700 font-medium text-sm">
+          Carregando painel de cuidados...
+        </p>
+      </div>
+    );
+  }
+
+  if (loadError && !data) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-14">
+        <div
+          role="alert"
+          className="bg-white rounded-3xl border border-rose-200 p-6 text-center space-y-4 shadow-sm"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center mx-auto">
+            <AlertTriangle aria-hidden="true" className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="font-display text-xl font-bold text-stone-900">
+              Não foi possível carregar o painel
+            </h1>
+            <p className="text-sm text-stone-700">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => triggerRefresh()}
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 bg-brand-700 hover:bg-brand-800 text-white text-sm font-bold rounded-xl transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
+          >
+            <RefreshCw aria-hidden="true" className="w-4 h-4" />
+            <span>Tentar novamente</span>
+          </button>
+        </div>
       </div>
     );
   }
 
   const activePet = data?.activePet;
 
+  const toastBanner = feedbackToast ? (
+    <div
+      role={feedbackToast.type === "error" ? "alert" : "status"}
+      aria-live={feedbackToast.type === "error" ? "assertive" : "polite"}
+      className={`fixed top-16 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-md z-50 px-4 py-3 rounded-2xl shadow-lg text-sm font-semibold flex items-start justify-between gap-3 ${
+        feedbackToast.type === "error"
+          ? "bg-rose-800 text-white"
+          : "bg-brand-800 text-white"
+      }`}
+    >
+      <div className="flex items-start gap-2.5 min-w-0">
+        {feedbackToast.type === "error" ? (
+          <AlertTriangle aria-hidden="true" className="w-5 h-5 shrink-0 mt-0.5" />
+        ) : (
+          <CheckCircle2 aria-hidden="true" className="w-5 h-5 shrink-0 mt-0.5" />
+        )}
+        <span className="leading-snug">{feedbackToast.text}</span>
+      </div>
+      <button
+        type="button"
+        onClick={() => setFeedbackToast(null)}
+        aria-label="Fechar aviso"
+        className="min-h-[32px] min-w-[32px] -mr-1 -mt-0.5 flex items-center justify-center rounded-lg hover:bg-white/15 transition cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+      >
+        <X aria-hidden="true" className="w-4 h-4" />
+      </button>
+    </div>
+  ) : null;
+
   // Estado amigável de boas-vindas e onboarding quando nenhum pet está cadastrado ainda
   if (!loading && (!activePet || (data?.pets && data.pets.length === 0))) {
-    const hasConnectedWa = Boolean(currentUser?.whatsappPhoneNumber);
-
-    const handleQuickConnectWhatsapp = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!onboardingPhone.trim() || !currentUser?.id) return;
-      setConnectingOnboardingWa(true);
-      try {
-        const res = await fetch("/api/whatsapp/pairing", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            userId: currentUser.id,
-            phone: onboardingPhone.trim(),
-          }),
-        });
-        if (res.ok) {
-          setActionSuccessMessage("✓ WhatsApp conectado à sua conta!");
-          setTimeout(() => setActionSuccessMessage(null), 4000);
-          setOnboardingPhone("");
-          triggerRefresh();
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setConnectingOnboardingWa(false);
-      }
-    };
-
-    const handleJoinByCodeSubmit = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!joinCode.trim() || !currentUser?.id) return;
-      setJoiningByCode(true);
-      setJoinCodeError(null);
-      try {
-        const res = await fetch("/api/tutores", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "join_by_code",
-            userId: currentUser.id,
-            code: joinCode.trim(),
-          }),
-        });
-        const json = await res.json();
-        if (!res.ok) {
-          setJoinCodeError(json.error || "Código ou ID não encontrado.");
-          return;
-        }
-        if (json.pet?.id) {
-          setActivePetId(json.pet.id);
-        }
-        setActionSuccessMessage(
-          `✓ Você se vinculou a ${json.pet?.name || "um pet"} com sucesso!`
-        );
-        setTimeout(() => setActionSuccessMessage(null), 4000);
-        setJoinCode("");
-        triggerRefresh();
-      } catch {
-        setJoinCodeError("Falha de conexão ao tentar vincular pelo código.");
-      } finally {
-        setJoiningByCode(false);
-      }
-    };
-
     return (
-      <div className="max-w-3xl mx-auto px-4 py-10 sm:py-14 space-y-6">
-        {actionSuccessMessage && (
-          <div className="fixed top-16 right-4 z-50 bg-emerald-700 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-semibold flex items-center gap-2">
-            <CheckCircle2 className="w-5 h-5" />
-            <span>{actionSuccessMessage}</span>
-          </div>
-        )}
-
-        {/* Boas-vindas & Cadastro do 1º Pet */}
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 text-center space-y-5 shadow-2xs">
-          <div className="w-16 h-16 rounded-3xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto shadow-inner">
-            <Heart className="w-8 h-8" />
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Bem-vindo(a) ao PetRec, {currentUser?.name?.split(" ")[0] || "Tutor"}!
-            </h2>
-            <p className="text-sm text-slate-500 max-w-lg mx-auto leading-relaxed">
-              Comece adicionando seu primeiro pet pelo botão abaixo <strong>ou diretamente pelo nosso WhatsApp</strong> para gerenciar medicamentos, ração, estoque e vacinas.
-            </p>
-          </div>
-          <button
-            onClick={() => setShowNewPetModal(true)}
-            className="inline-flex items-center gap-2 px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-2xl shadow-md transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Cadastrar Meu Primeiro Pet</span>
-          </button>
-        </div>
-
-        {/* Vincular a um Pet Existente (Código ou ID) */}
-        <div className="bg-white rounded-3xl border border-indigo-200 p-5 sm:p-6 space-y-3 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
-              <KeyRound className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-black text-slate-900">
-                Vincular a um Pet Existente (Código ou ID)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Outro tutor já cadastrou o pet? Cole o código de convite (<strong>CONV-...</strong>), código do pet (<strong>PET-...</strong>) ou o ID para acompanhar juntos.
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleJoinByCodeSubmit} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              required
-              value={joinCode}
-              onChange={(e) => setJoinCode(e.target.value)}
-              placeholder="Ex: CONV-7K9M2P, PET-8A2C4F ou ID do pet"
-              className="flex-1 px-3 py-2 text-xs sm:text-sm font-mono border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={joiningByCode}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0"
-            >
-              {joiningByCode ? "Vinculando..." : "Vincular ao Pet"}
-            </button>
-          </form>
-
-          {joinCodeError && (
-            <p className="text-xs font-semibold text-rose-600">{joinCodeError}</p>
-          )}
-        </div>
-
-        {/* Onboarding do Assistente WhatsApp */}
-        <div className="bg-gradient-to-br from-emerald-50 to-teal-50/70 rounded-3xl border border-emerald-200 p-5 sm:p-6 space-y-4 shadow-2xs">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
-                <MessageCircle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-black text-slate-900">
-                  Como usar o PetRec pelo WhatsApp desde já
-                </h3>
-                <p className="text-xs text-emerald-900/80">
-                  Converse em linguagem natural, mande áudios ou fotos de receitas sem precisar abrir o app.
-                </p>
-              </div>
-            </div>
-
-            {hasConnectedWa ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 px-3 py-1 rounded-full self-start sm:self-center">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Conectado: {currentUser.whatsappPhoneNumber}</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-3 py-1 rounded-full self-start sm:self-center">
-                <Smartphone className="w-3.5 h-3.5 text-amber-600" />
-                <span>Conecte seu número em 1 clique</span>
-              </span>
-            )}
-          </div>
-
-          {!hasConnectedWa && (
-            <form
-              onSubmit={handleQuickConnectWhatsapp}
-              className="flex flex-col sm:flex-row gap-2 bg-white p-3 rounded-2xl border border-emerald-200/80"
-            >
-              <input
-                type="tel"
-                required
-                value={onboardingPhone}
-                onChange={(e) => setOnboardingPhone(e.target.value)}
-                placeholder="Seu WhatsApp com DDD (ex: 19999999999)"
-                className="flex-1 px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={connectingOnboardingWa}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0"
-              >
-                {connectingOnboardingWa ? "Conectando..." : "Conectar WhatsApp"}
-              </button>
-            </form>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-            <div className="bg-white/90 rounded-2xl p-3 border border-emerald-200/60 space-y-1">
-              <div className="font-bold text-slate-900">1. Cadastre seu pet</div>
-              <p className="text-[11px] text-slate-600">
-                Envie por exemplo: <em>&ldquo;Bidu, cão, 10kg&rdquo;</em> ou <em>&ldquo;Tenho uma gata chamada Luna&rdquo;</em>.
-              </p>
-            </div>
-            <div className="bg-white/90 rounded-2xl p-3 border border-emerald-200/60 space-y-1">
-              <div className="font-bold text-slate-900">2. Informe rotina e estoque</div>
-              <p className="text-[11px] text-slate-600">
-                Diga: <em>&ldquo;Comprei 15kg de ração&rdquo;</em> ou <em>&ldquo;Bidu toma Sepurim 20mg&rdquo;</em>.
-              </p>
-            </div>
-            <div className="bg-white/90 rounded-2xl p-3 border border-emerald-200/60 space-y-1">
-              <div className="font-bold text-slate-900">3. Áudios, fotos e exceções</div>
-              <p className="text-[11px] text-slate-600">
-                Mande foto de receita/vacina ou avise: <em>&ldquo;Deixou metade do pote hoje&rdquo;</em>.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            <a
-              href="https://wa.me/15551874911?text=Oi"
-              target="_blank"
-              rel="noreferrer"
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs inline-flex items-center gap-2"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>Conversar no WhatsApp</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-            <Link
-              href="/whatsapp"
-              className="px-4 py-2.5 bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-300 rounded-xl text-xs font-bold transition inline-flex items-center gap-2"
-            >
-              <Sparkles className="w-4 h-4 text-emerald-600" />
-              <span>Testar no Simulador Web</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => openAuthModal("profile")}
-              className="px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer"
-            >
-              Editar meu perfil
-            </button>
-          </div>
-        </div>
-
-        <PetModal
-          isOpen={showNewPetModal}
-          onClose={() => setShowNewPetModal(false)}
-          mode="create"
-          onSuccess={(pet) => {
-            setActivePetId(pet.id);
+      <>
+        {toastBanner}
+        <DashboardOnboarding
+          currentUser={currentUser}
+          onPetLinkedOrCreated={(petId) => {
+            if (petId) {
+              setActivePetId(petId);
+            }
             triggerRefresh();
           }}
+          onNotifySuccess={(msg) => showFeedback("success", msg)}
+          onOpenProfile={() => openAuthModal("profile")}
         />
-      </div>
+      </>
     );
   }
+
   const criticalStock = data?.attention?.criticalStock || [];
-  const attentionStock = data?.attention?.attentionStock || [];
   const administrations = data?.today?.administrations || [];
   const upcomingVaccines = data?.attention?.upcomingVaccines || [];
   const pendingPrescriptions = data?.attention?.pendingPrescriptions || [];
@@ -550,75 +454,93 @@ export default function DashboardPage() {
   const recentActivities = data?.recentActivities || [];
 
   return (
-    <div className="max-w-6xl mx-auto px-4 py-4 sm:py-6 space-y-6">
-      {/* Toast Notification Feedback */}
-      {actionSuccessMessage && (
-        <div className="fixed top-16 right-4 z-50 bg-emerald-700 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-semibold flex items-center gap-2 animate-in slide-in-from-top-2">
-          <CheckCircle2 className="w-5 h-5" />
-          <span>{actionSuccessMessage}</span>
+    <div className="max-w-6xl mx-auto px-4 py-5 sm:py-7 space-y-6">
+      {toastBanner}
+
+      {loadError && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-rose-900"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle aria-hidden="true" className="w-4 h-4 text-rose-700 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => triggerRefresh()}
+            className="min-h-[36px] px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-xl transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-700"
+          >
+            Tentar novamente
+          </button>
         </div>
       )}
 
       {/* Multi-Pet Quick Status Header Bar */}
-      <section className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Meus Pets — Visão Geral
+      <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/90 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-stone-600">
+            Meus pets — visão geral
           </h2>
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => setShowNewPetModal(true)}
-              className="text-xs text-emerald-600 font-bold hover:underline flex items-center gap-1 transition"
+              className="min-h-[40px] px-2.5 py-1.5 text-xs text-brand-800 hover:text-brand-900 hover:bg-brand-50 rounded-xl font-bold inline-flex items-center gap-1 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>+ Novo Pet</span>
+              <Plus aria-hidden="true" className="w-3.5 h-3.5" />
+              <span>Novo pet</span>
             </button>
-            <span className="text-[11px] text-slate-500 hidden sm:inline">
-              Logado como: <strong>{currentUser.name}</strong>
+            <span className="text-xs text-stone-600 hidden sm:inline">
+              Logado como:{" "}
+              <strong className="font-semibold text-stone-900">
+                {currentUser?.name || firstName}
+              </strong>
             </span>
           </div>
         </div>
-        <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {pets.map((p) => {
             const isSelected = p.id === activePet?.id;
             return (
               <button
                 key={p.id}
+                type="button"
+                aria-pressed={isSelected}
                 onClick={() => {
                   setActivePetId(p.id);
                   triggerRefresh();
                 }}
-                className={`flex items-center gap-2.5 p-2.5 sm:p-3 rounded-xl border text-left transition ${
+                className={`min-h-[60px] flex items-center gap-3 p-3 rounded-xl border text-left transition motion-reduce:transition-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2 ${
                   isSelected
-                    ? "border-emerald-500 bg-emerald-50/70 shadow-xs ring-2 ring-emerald-500/20"
-                    : "border-slate-200 bg-slate-50/60 hover:bg-slate-100/60"
+                    ? "border-brand-700 bg-brand-50/70 shadow-sm ring-2 ring-brand-700/15"
+                    : "border-stone-200 bg-surface-warm/70 hover:bg-stone-100/80"
                 }`}
               >
-                <div className="relative">
-                  {p.photo ? (
-                    <img
-                      src={p.photo}
-                      alt={p.name}
-                      className="w-10 h-10 sm:w-11 sm:h-11 rounded-full object-cover ring-2 ring-white"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-slate-200 flex items-center justify-center font-bold text-slate-600">
-                      {p.name.charAt(0)}
-                    </div>
-                  )}
+                <div className="relative shrink-0">
+                  <UserAvatar
+                    src={p.photo}
+                    name={p.name}
+                    size="md"
+                    ringClassName="ring-2 ring-white"
+                  />
                   <span
+                    aria-hidden="true"
                     className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white ${
                       p.statusColor === "red"
-                        ? "bg-red-500 animate-pulse"
+                        ? "bg-rose-600"
                         : p.statusColor === "yellow"
-                        ? "bg-amber-500"
-                        : "bg-emerald-500"
+                        ? "bg-pet-amber"
+                        : "bg-pet-emerald"
                     }`}
                   />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
-                  <div className="text-[11px] font-medium text-slate-500 truncate">
+                  <div className="text-sm font-bold text-stone-900 truncate">
+                    {p.name}
+                  </div>
+                  <div className="text-xs font-medium text-stone-600 truncate">
                     {p.statusText}
                   </div>
                 </div>
@@ -630,38 +552,52 @@ export default function DashboardPage() {
 
       {/* Active Pet Hero Card */}
       {activePet && (
-        <section className="bg-gradient-to-r from-emerald-800 to-teal-900 rounded-2xl p-4 sm:p-6 text-white shadow-md relative overflow-hidden">
-          <div className="relative z-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              {activePet.photo && (
+        <section className="bg-gradient-to-r from-brand-900 to-brand-800 rounded-2xl p-4 sm:p-6 text-white shadow-sm">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              {activePet.photo ? (
                 <img
                   src={activePet.photo}
                   alt={activePet.name}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-4 ring-white/20 shadow-lg"
+                  width={80}
+                  height={80}
+                  decoding="async"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-4 ring-white/20 shadow-md shrink-0"
+                />
+              ) : (
+                <UserAvatar
+                  name={activePet.name}
+                  size="lg"
+                  ringClassName="ring-4 ring-white/20"
                 />
               )}
-              <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight truncate">
                     {activePet.name}
                   </h1>
-                  <span className="text-xs bg-white/20 px-2.5 py-0.5 rounded-full font-semibold backdrop-blur-xs">
-                    {activePet.species} • {activePet.breed || "Sem raça definida"}
+                  <span className="text-xs bg-white/15 px-2.5 py-1 rounded-full font-semibold backdrop-blur-sm">
+                    {activePet.species} · {activePet.breed || "Sem raça definida"}
                   </span>
                 </div>
-                <p className="text-emerald-100 text-xs sm:text-sm mt-1">
-                  Peso atual: <strong>{activePet.weight ? `${activePet.weight} kg` : "Não informado"}</strong>{" "}
-                  • Tutores ativos:{" "}
-                  <strong>{activePet.members ? activePet.members.length : 1}</strong>
+                <p className="text-brand-100 text-xs sm:text-sm mt-1 tabular-nums">
+                  Peso atual:{" "}
+                  <strong className="font-semibold text-white">
+                    {activePet.weight ? `${activePet.weight} kg` : "Não informado"}
+                  </strong>{" "}
+                  · Tutores ativos:{" "}
+                  <strong className="font-semibold text-white">
+                    {activePet.members ? activePet.members.length : 1}
+                  </strong>
                 </p>
               </div>
             </div>
 
             {/* Tutores associados & Ações de Configuração */}
             <div className="flex flex-wrap items-center gap-2.5">
-              {/* Botão de Troca Rápida de Modo de Rotina */}
               <button
                 type="button"
+                disabled={busyActionKey === "routine_mode"}
                 onClick={() =>
                   handleToggleRoutineMode(
                     activePet.routineMode === "automatic_by_exception"
@@ -669,14 +605,14 @@ export default function DashboardPage() {
                       : "automatic_by_exception"
                   )
                 }
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition border backdrop-blur-md flex items-center gap-1.5 shadow-xs ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold transition motion-reduce:transition-none border backdrop-blur-sm flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-brand-900 ${
                   activePet.routineMode === "automatic_by_exception"
-                    ? "bg-emerald-500/30 hover:bg-emerald-500/50 border-emerald-300/40 text-emerald-100"
-                    : "bg-white/15 hover:bg-white/25 border-white/20 text-white"
+                    ? "bg-brand-700/80 hover:bg-brand-700 border-brand-500/50 text-white"
+                    : "bg-white/15 hover:bg-white/25 border-white/25 text-white"
                 }`}
-                title="Clique para alternar entre Modo por Exceção (Automático) e Modo Manual"
+                title="Alternar entre Modo por Exceção (Automático) e Modo Manual"
               >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                <Sparkles aria-hidden="true" className="w-3.5 h-3.5 text-brand-100" />
                 <span>
                   {activePet.routineMode === "automatic_by_exception"
                     ? "Rotina: Por Exceção"
@@ -684,18 +620,19 @@ export default function DashboardPage() {
                 </span>
               </button>
 
-              <div className="flex items-center gap-2 bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/10">
-                <span className="text-xs text-emerald-200 font-medium">Equipe:</span>
-                <div className="flex -space-x-2">
+              <div className="min-h-[44px] flex items-center gap-2 bg-black/20 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-white/15">
+                <span className="text-xs text-brand-100 font-medium">Equipe:</span>
+                <div className="flex -space-x-1.5">
                   {activePet.members
                     ?.filter((m: any) => m && m.user)
                     .map((m: any) => (
-                      <img
+                      <UserAvatar
                         key={m.id || m._id}
-                        src={m.user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"}
+                        src={m.user?.avatar}
+                        name={m.user?.name || "Tutor"}
                         title={`${m.user?.name || "Tutor"} (${m.role || "Tutor"})`}
-                        alt={m.user?.name || "Tutor"}
-                        className="w-7 h-7 rounded-full border-2 border-emerald-900 object-cover"
+                        size="sm"
+                        ringClassName="ring-2 ring-brand-900"
                       />
                     ))}
                 </div>
@@ -705,11 +642,11 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => setShowEditPetModal(true)}
-                  className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold transition backdrop-blur-md border border-white/20 flex items-center gap-1.5 shadow-xs"
+                  className="min-h-[44px] px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white rounded-xl text-xs font-bold transition motion-reduce:transition-none backdrop-blur-sm border border-white/25 flex items-center gap-1.5 shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-brand-900"
                   title="Editar informações cadastrais do pet"
                 >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span>Editar Pet</span>
+                  <Settings aria-hidden="true" className="w-3.5 h-3.5" />
+                  <span>Editar pet</span>
                 </button>
               )}
             </div>
@@ -719,77 +656,95 @@ export default function DashboardPage() {
 
       {/* Banner Informativo do Modo por Exceção */}
       {activePet?.routineMode === "automatic_by_exception" && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 sm:p-4 flex items-start sm:items-center justify-between gap-3 text-xs text-emerald-950 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-              <Sparkles className="w-4 h-4" />
+        <div className="bg-brand-50 border border-brand-700/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-brand-950 shadow-sm">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-brand-700 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Sparkles aria-hidden="true" className="w-4 h-4" />
             </div>
-            <div>
-              <span className="font-bold text-emerald-900">Modo por Exceção Ativo:</span>{" "}
-              <span className="text-emerald-800">
-                Rações e medicamentos são considerados consumidos regularmente conforme o cronograma. O estoque diminui automaticamente. Você só precisa registrar quando <strong>NÃO</strong> tiver dado algo (jejum, dose pulada).
+            <p className="leading-relaxed">
+              <strong className="font-bold text-brand-900">
+                Modo por Exceção ativo:
+              </strong>{" "}
+              <span className="text-brand-900">
+                rações e medicamentos são considerados consumidos regularmente
+                conforme o cronograma. Você só precisa registrar quando{" "}
+                <strong>NÃO</strong> tiver dado algo (jejum ou dose pulada).
               </span>
-            </div>
+            </p>
           </div>
           <button
+            type="button"
+            disabled={busyActionKey === "routine_mode"}
             onClick={() => handleToggleRoutineMode("manual")}
-            className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 underline shrink-0 transition"
+            className="min-h-[40px] px-2.5 py-1.5 text-xs font-bold text-brand-800 hover:text-brand-950 underline shrink-0 self-start sm:self-center transition cursor-pointer disabled:opacity-60 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
           >
-            Mudar para Manual
+            Mudar para manual
           </button>
         </div>
       )}
 
-      {/* 🔴 SEÇÃO PRINCIPAL DE ATENÇÃO IMEDIATA (O que exige ação) */}
-      {(criticalStock.length > 0 || upcomingVaccines.length > 0 || pendingPrescriptions.length > 0) && (
-        <section className="bg-red-50/80 border-2 border-red-300 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-red-900 font-bold text-base sm:text-lg">
-              <AlertTriangle className="w-5 h-5 text-red-600 animate-bounce" />
-              <span>Atenção Imediata — Ação Necessária Hoje</span>
+      {/* SEÇÃO PRINCIPAL DE ATENÇÃO IMEDIATA (O que exige ação) */}
+      {(criticalStock.length > 0 ||
+        upcomingVaccines.length > 0 ||
+        pendingPrescriptions.length > 0) && (
+        <section className="bg-rose-50/80 border border-rose-300 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-950 font-bold text-base sm:text-lg">
+              <AlertTriangle
+                aria-hidden="true"
+                className="w-5 h-5 text-rose-700 shrink-0"
+              />
+              <h2>Atenção imediata — ação necessária hoje</h2>
             </div>
-            <span className="text-xs font-bold bg-red-200 text-red-900 px-2.5 py-0.5 rounded-full">
-              {criticalStock.length + upcomingVaccines.length + pendingPrescriptions.length} pendência(s)
+            <span className="text-xs font-bold bg-rose-200 text-rose-950 px-3 py-1 rounded-full tabular-nums">
+              {criticalStock.length +
+                upcomingVaccines.length +
+                pendingPrescriptions.length}{" "}
+              pendência(s)
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {/* Itens de Estoque Crítico */}
             {criticalStock.map((item: any) => (
               <div
                 key={item.id}
-                className="bg-white rounded-xl p-3.5 border border-red-200 shadow-2xs flex flex-col justify-between"
+                className="bg-white rounded-xl p-4 border border-rose-200 shadow-sm flex flex-col justify-between gap-3"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <span className="font-bold text-slate-900 text-sm">{item.name}</span>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <span className="font-bold text-stone-900 text-sm">
+                      {item.name}
+                    </span>
                     <StockForecastBadge
                       status={item.forecast.status}
                       overdueDays={item.forecast.overdueDays}
                     />
                   </div>
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs text-stone-700 tabular-nums">
                     Estoque disponível:{" "}
-                    <strong className="text-red-700">
+                    <strong className="text-rose-800">
                       {item.currentQuantity} {item.unit}
                     </strong>{" "}
                     (Consumo: {item.dailyConsumption} {item.unit}/dia)
                   </p>
-                  <p className="text-xs text-red-600 font-medium mt-1">
+                  <p className="text-xs text-rose-800 font-medium">
                     {item.forecast.description}
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs">
-                  <span className="text-slate-500 font-medium">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stone-200/80 text-xs">
+                  <span className="text-stone-600 font-medium tabular-nums">
                     Comprar até:{" "}
-                    <strong className="text-red-700">{item.forecast.comprarAteLabel}</strong>
+                    <strong className="text-rose-800">
+                      {item.forecast.comprarAteLabel}
+                    </strong>
                   </span>
                   <Link
                     href="/compras"
-                    className="inline-flex items-center gap-1 bg-red-600 hover:bg-red-700 text-white px-2.5 py-1 rounded-lg font-semibold transition"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 bg-rose-700 hover:bg-rose-800 text-white px-3.5 py-2 rounded-xl font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-700 focus-visible:ring-offset-2"
                   >
-                    <ShoppingCart className="w-3.5 h-3.5" />
+                    <ShoppingCart aria-hidden="true" className="w-3.5 h-3.5" />
                     <span>Comprar</span>
                   </Link>
                 </div>
@@ -800,33 +755,38 @@ export default function DashboardPage() {
             {upcomingVaccines.map((vac: any) => (
               <div
                 key={vac.id}
-                className="bg-white rounded-xl p-3.5 border border-amber-200 shadow-2xs flex flex-col justify-between"
+                className="bg-white rounded-xl p-4 border border-amber-200 shadow-sm flex flex-col justify-between gap-3"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <span className="font-bold text-slate-900 text-sm">Vacina: {vac.name}</span>
-                    <span className="bg-amber-100 text-amber-800 text-xs px-2 py-0.5 rounded-full font-bold">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <span className="font-bold text-stone-900 text-sm">
+                      Vacina: {vac.name}
+                    </span>
+                    <span className="bg-amber-100 text-amber-950 border border-amber-300 text-xs px-2.5 py-0.5 rounded-full font-bold tabular-nums">
                       {vac.daysUntil <= 0
                         ? "Vencida!"
                         : `Vence em ${vac.daysUntil} dias`}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs text-stone-700">
                     Veterinário / Clínica: {vac.veterinarian || "A confirmar"}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-1 italic">
+                  <p className="text-xs text-stone-600 italic">
                     *Protocolo sujeito à confirmação do médico veterinário.
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs">
-                  <span className="text-slate-500">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stone-200/80 text-xs">
+                  <span className="text-stone-600 tabular-nums">
                     Reforço previsto:{" "}
-                    <strong>{safeFormat(vac.nextDueDate, "dd/MM/yyyy") || "Não informado"}</strong>
+                    <strong className="text-stone-900">
+                      {safeFormat(vac.nextDueDate, "dd/MM/yyyy") ||
+                        "Não informado"}
+                    </strong>
                   </span>
                   <Link
                     href="/saude"
-                    className="text-amber-700 hover:underline font-bold"
+                    className="min-h-[40px] inline-flex items-center text-amber-900 hover:underline font-bold px-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-800"
                   >
                     Ver detalhes →
                   </Link>
@@ -838,30 +798,41 @@ export default function DashboardPage() {
             {pendingPrescriptions.map((med: any) => (
               <div
                 key={med.id}
-                className="bg-white rounded-xl p-3.5 border border-indigo-200 shadow-2xs flex flex-col justify-between"
+                className="bg-white rounded-xl p-4 border border-sky-200 shadow-sm flex flex-col justify-between gap-3"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <span className="font-bold text-slate-900 text-sm">Prescrição: {med.name}</span>
-                    <span className="bg-indigo-100 text-indigo-900 text-xs px-2 py-0.5 rounded-full font-bold">
-                      Aguardando Tutor
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <span className="font-bold text-stone-900 text-sm">
+                      Prescrição: {med.name}
+                    </span>
+                    <span className="bg-amber-100 text-amber-950 border border-amber-300 text-xs px-2.5 py-0.5 rounded-full font-bold">
+                      Aguardando tutor
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600">
-                    Posologia: <strong>{med.dosage || "Conforme receita"}</strong> ({med.instructions || "Uso veterinário"})
+                  <p className="text-xs text-stone-700">
+                    Posologia:{" "}
+                    <strong className="text-stone-900">
+                      {med.dosage || "Conforme receita"}
+                    </strong>{" "}
+                    ({med.instructions || "Uso veterinário"})
                   </p>
-                  <p className="text-[11px] text-indigo-700 font-medium mt-1">
-                    Sugerido por: {med.prescribedBy?.name || med.veterinarian || "Médico Veterinário"}
+                  <p className="text-xs text-sky-900 font-semibold">
+                    Sugerido por:{" "}
+                    {med.prescribedBy?.name ||
+                      med.veterinarian ||
+                      "Médico Veterinário"}
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs">
-                  <span className="text-slate-500 font-medium">Requer aprovação do tutor</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stone-200/80 text-xs">
+                  <span className="text-stone-600 font-medium">
+                    Requer aprovação do tutor
+                  </span>
                   <Link
                     href="/saude"
-                    className="inline-flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg font-semibold transition"
+                    className="min-h-[40px] inline-flex items-center bg-brand-800 hover:bg-brand-900 text-white px-3.5 py-2 rounded-xl font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-800 focus-visible:ring-offset-2"
                   >
-                    <span>Revisar no Prontuário →</span>
+                    Revisar no prontuário →
                   </Link>
                 </div>
               </div>
@@ -875,19 +846,21 @@ export default function DashboardPage() {
         {/* Coluna Esquerda/Centro (2 cols): HOJE & MEDICAMENTOS */}
         <div className="lg:col-span-2 space-y-6">
           {/* Seção HOJE: Medicamentos do Dia */}
-          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between mb-4">
+          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/90 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
-                <Clock className="w-5 h-5 text-emerald-600" />
-                <h2 className="text-lg font-bold text-slate-900">Hoje — Medicamentos & Rotina</h2>
+                <Clock aria-hidden="true" className="w-5 h-5 text-brand-700 shrink-0" />
+                <h2 className="text-lg font-bold text-stone-900">
+                  Hoje — Medicamentos e Rotina
+                </h2>
               </div>
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="text-xs text-stone-600 font-medium">
                 {format(new Date(), "EEEE, dd 'de' MMMM", { locale: ptBR })}
               </span>
             </div>
 
             {administrations.length === 0 ? (
-              <p className="text-sm text-slate-500 py-3">
+              <p className="text-sm text-stone-600 py-3">
                 Nenhum medicamento agendado para hoje.
               </p>
             ) : (
@@ -899,55 +872,62 @@ export default function DashboardPage() {
                   const isRoutineAuto =
                     Boolean(adm.notes?.includes("Rotina regular")) ||
                     adm.administeredAt === adm.scheduledAt;
+                  const isBusy = busyActionKey === adm.id;
 
                   return (
                     <div
                       key={adm.id}
-                      className={`p-3.5 rounded-xl border transition flex items-center justify-between gap-3 ${
+                      className={`p-3.5 rounded-xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                         isDone
-                          ? "bg-emerald-50/50 border-emerald-200"
+                          ? "bg-brand-50/50 border-brand-700/20"
                           : isSkipped
-                          ? "bg-slate-100 border-slate-200 opacity-60"
-                          : "bg-white border-amber-200 shadow-2xs"
+                          ? "bg-stone-100 border-stone-200"
+                          : "bg-white border-amber-300 shadow-sm"
                       }`}
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-start sm:items-center gap-3 min-w-0">
                         <div
-                          className={`w-12 text-center py-1 rounded-lg text-xs font-black ${
+                          className={`min-w-[54px] text-center px-2 py-1.5 rounded-lg text-xs font-bold tabular-nums shrink-0 ${
                             isDone
-                              ? "bg-emerald-600 text-white"
+                              ? "bg-brand-700 text-white"
                               : isSkipped
-                              ? "bg-slate-300 text-slate-700"
-                              : "bg-amber-500 text-white animate-pulse"
+                              ? "bg-stone-200 text-stone-800"
+                              : "bg-amber-100 text-amber-950 border border-amber-300"
                           }`}
                         >
                           {timeStr}
                         </div>
 
-                        <div>
-                          <div className="font-bold text-slate-900 text-sm">
+                        <div className="min-w-0">
+                          <div className="font-bold text-stone-900 text-sm">
                             {adm.medication?.name || "Medicamento"}
                             {adm.medication?.dosage ? (
-                              <span className="ml-1.5 text-xs font-semibold text-slate-500">
+                              <span className="ml-1.5 text-xs font-semibold text-stone-600">
                                 ({adm.medication.dosage})
                               </span>
                             ) : null}
                           </div>
-                          <div className="text-xs text-slate-500">
+                          <div className="text-xs text-stone-600">
                             Dose: {adm.quantity} {adm.medication?.unit || "dose"}
-                            {adm.notes && ` • ${adm.notes}`}
+                            {adm.notes && ` · ${adm.notes}`}
                           </div>
 
                           {/* Quem administrou (Auditoria Compartilhada) */}
                           {isDone && (
-                            <div className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1 mt-0.5">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            <div className="text-xs font-semibold text-brand-800 flex items-center gap-1.5 mt-1 tabular-nums">
+                              <CheckCircle2
+                                aria-hidden="true"
+                                className="w-3.5 h-3.5 shrink-0"
+                              />
                               <span>
-                                Administrado por {adm.administeredBy?.name || "Tutor"} às{" "}
+                                Administrado por {adm.administeredBy?.name || "Tutor"}{" "}
+                                às{" "}
                                 {isRoutineAuto
                                   ? formatScheduledTime(adm.scheduledAt)
-                                  : safeFormat(adm.administeredAt || adm.scheduledAt, "HH:mm") ||
-                                    "--:--"}
+                                  : safeFormat(
+                                      adm.administeredAt || adm.scheduledAt,
+                                      "HH:mm"
+                                    ) || "--:--"}
                               </span>
                             </div>
                           )}
@@ -955,55 +935,70 @@ export default function DashboardPage() {
                       </div>
 
                       {/* Botões de Ação para o Tutor Logado */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {isSkipped && (
-                          <span className="text-xs text-slate-500 font-semibold px-2 py-1 bg-slate-100 rounded-md">
-                            Dose Pulada (Exceção)
+                          <span className="text-xs text-stone-700 font-semibold px-2.5 py-1 bg-stone-200/70 rounded-lg">
+                            Dose pulada (exceção)
                           </span>
                         )}
 
                         {isDone && (
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs text-emerald-700 font-bold px-2 py-1 bg-emerald-100 rounded-md">
-                              {adm.notes?.includes("Rotina regular") ? "Rotina ✓" : "Feito ✓"}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs text-brand-900 font-bold px-2.5 py-1 bg-brand-100 rounded-lg inline-flex items-center gap-1">
+                              <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
+                              <span>
+                                {adm.notes?.includes("Rotina regular")
+                                  ? "Rotina em dia"
+                                  : "Administrado"}
+                              </span>
                             </span>
-                            {activePet?.routineMode === "automatic_by_exception" && permissions.canAdministerMedications && (
+                            {activePet?.routineMode === "automatic_by_exception" &&
+                              permissions.canAdministerMedications && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setSelectedAdmToSkip(adm);
+                                    setSkipMedModalOpen(true);
+                                  }}
+                                  className="min-h-[40px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-800 border border-rose-200 rounded-xl text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-700"
+                                  title="Registrar que não deu esta dose (estorna comprimido ao estoque)"
+                                >
+                                  <X aria-hidden="true" className="w-3.5 h-3.5" />
+                                  <span>Não dei / Pular</span>
+                                </button>
+                              )}
+                          </div>
+                        )}
+
+                        {!isDone &&
+                          !isSkipped &&
+                          permissions.canAdministerMedications && (
+                            <>
                               <button
                                 type="button"
+                                disabled={isBusy}
+                                onClick={() => handleAdminister(adm.id, "administered")}
+                                className="min-h-[40px] px-3.5 py-1.5 bg-brand-700 hover:bg-brand-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition shadow-sm inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
+                                title="Marcar administrado"
+                              >
+                                <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
+                                <span>{isBusy ? "Salvando..." : "Administrar"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
                                 onClick={() => {
                                   setSelectedAdmToSkip(adm);
                                   setSkipMedModalOpen(true);
                                 }}
-                                className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition"
-                                title="Registrar que NÃO deu esta dose (estorna comprimido ao estoque)"
+                                className="min-h-[40px] px-3 py-1.5 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-800 border border-rose-200 rounded-xl text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-700"
+                                title="Pular dose (registrar exceção)"
                               >
-                                ❌ Não dei / Pular
+                                Pular
                               </button>
-                            )}
-                          </div>
-                        )}
-
-                        {!isDone && !isSkipped && permissions.canAdministerMedications && (
-                          <>
-                            <button
-                              onClick={() => handleAdminister(adm.id, "administered")}
-                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition shadow-xs"
-                              title="Marcar administrado"
-                            >
-                              ✓ Administrar
-                            </button>
-                            <button
-                              onClick={() => {
-                                setSelectedAdmToSkip(adm);
-                                setSkipMedModalOpen(true);
-                              }}
-                              className="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs transition"
-                              title="Pular dose (registrar exceção)"
-                            >
-                              Pular
-                            </button>
-                          </>
-                        )}
+                            </>
+                          )}
                       </div>
                     </div>
                   );
@@ -1013,85 +1008,98 @@ export default function DashboardPage() {
           </section>
 
           {/* Ações Rápidas de Alimentação & Consumo */}
-          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between mb-3">
+          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/90 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2">
-                <Utensils className="w-5 h-5 text-teal-600" />
-                <h2 className="text-base font-bold text-slate-900">
+                <Utensils aria-hidden="true" className="w-5 h-5 text-brand-700 shrink-0" />
+                <h2 className="text-base font-bold text-stone-900">
                   {activePet?.routineMode === "automatic_by_exception"
-                    ? "Alimentação — Rotina Regular Automática"
-                    : "Alimentação Rápida — Consumo Real"}
+                    ? "Alimentação — rotina regular automática"
+                    : "Alimentação rápida — consumo real"}
                 </h2>
               </div>
-              <Link href="/estoque" className="text-xs text-teal-700 hover:underline font-bold">
+              <Link
+                href="/estoque"
+                className="min-h-[36px] inline-flex items-center text-xs text-brand-800 hover:underline font-bold rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
+              >
                 Ver estoque detalhado →
               </Link>
             </div>
 
-            <p className="text-xs text-slate-500 mb-3">
+            <p className="text-xs text-stone-600 mb-4 leading-relaxed">
               {activePet?.routineMode === "automatic_by_exception"
-                ? "Neste modo, o consumo de ração é deduzido automaticamente a cada dia decorrido. Você não precisa registrar refeições diárias, apenas registre abaixo quando NÃO tiver dado comida (jejum ou sobras no pote)."
-                : "Ao registrar uma refeição manualmente, o estoque de ração diminui instantaneamente e a previsão de término é recalculada."}
+                ? "Neste modo, o consumo de ração é deduzido automaticamente a cada dia decorrido. Você não precisa registrar refeições diárias — apenas avise abaixo quando não tiver dado comida (jejum ou sobras no pote)."
+                : "Ao registrar uma refeição manualmente, o estoque de ração diminui na hora e a previsão de término é recalculada."}
             </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {data?.inventory
                 ?.filter((it: any) => it.category === "racao")
                 .map((racao: any) => (
                   <div
                     key={racao.id}
-                    className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex flex-col justify-between"
+                    className="p-3.5 bg-surface-warm rounded-xl border border-stone-200 flex flex-col justify-between gap-3"
                   >
                     <div>
-                      <div className="flex items-start justify-between gap-1">
-                        <div className="font-bold text-xs text-slate-800 line-clamp-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-bold text-xs text-stone-900 line-clamp-1">
                           {racao.name}
                         </div>
                         <Link
                           href="/estoque"
-                          className="text-slate-400 hover:text-teal-700 p-0.5 hover:bg-slate-200/60 rounded transition shrink-0"
+                          aria-label={`Editar ${racao.name} no estoque`}
                           title="Gerenciar / Editar no Estoque"
+                          className="min-h-[36px] min-w-[36px] -mt-1.5 -mr-1.5 inline-flex items-center justify-center text-stone-600 hover:text-brand-800 hover:bg-stone-200/60 rounded-lg transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
+                          <Edit2 aria-hidden="true" className="w-3.5 h-3.5" />
                         </Link>
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-1">
-                        Estoque atual: <strong>{(racao.currentQuantity / 1000).toFixed(1)} kg</strong>
+                      <div className="text-xs text-stone-600 mt-1 tabular-nums space-y-0.5">
+                        <div>
+                          Estoque atual:{" "}
+                          <strong className="text-stone-900">
+                            {(racao.currentQuantity / 1000).toFixed(1)} kg
+                          </strong>
+                        </div>
                         {racao.dailyConsumption > 0 && (
-                          <span className="text-slate-400 block">
+                          <div className="text-stone-600">
                             Consumo previsto: {racao.dailyConsumption}g/dia
-                          </span>
+                          </div>
                         )}
                       </div>
                     </div>
 
-                    <div className="mt-3">
+                    <div>
                       {activePet?.routineMode === "automatic_by_exception" ? (
-                        <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRacaoForException(racao);
+                            setFeedingExceptionModalOpen(true);
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-800"
+                        >
+                          <AlertTriangle
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 text-amber-800 shrink-0"
+                          />
+                          <span>Registrar exceção (jejum/sobra)</span>
+                        </button>
+                      ) : (
+                        <div className="flex gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedRacaoForException(racao);
-                              setExceptionGrams(racao.dailyConsumption ? Math.round(racao.dailyConsumption / 2) : 200);
-                              setFeedingExceptionModalOpen(true);
-                            }}
-                            className="w-full py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs rounded-lg transition flex items-center justify-center gap-1.5 shadow-2xs"
-                          >
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                            <span>Registrar Exceção (Não Comeu / Jejum)</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex gap-1.5">
-                          <button
+                            disabled={busyActionKey === `meal_${racao.id}_200`}
                             onClick={() => handleQuickMeal(racao.id, 200)}
-                            className="flex-1 py-1 bg-white hover:bg-teal-50 border border-teal-300 text-teal-800 font-bold text-xs rounded-lg transition"
+                            className="flex-1 min-h-[44px] py-2 bg-white hover:bg-brand-50 disabled:opacity-60 border border-brand-700/30 text-brand-900 font-bold text-xs rounded-xl transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
                           >
                             + 200g
                           </button>
                           <button
+                            type="button"
+                            disabled={busyActionKey === `meal_${racao.id}_400`}
                             onClick={() => handleQuickMeal(racao.id, 400)}
-                            className="flex-1 py-1 bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs rounded-lg transition shadow-2xs"
+                            className="flex-1 min-h-[44px] py-2 bg-brand-700 hover:bg-brand-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl transition shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
                           >
                             + 400g (dia)
                           </button>
@@ -1104,48 +1112,72 @@ export default function DashboardPage() {
           </section>
 
           {/* Histórico Compartilhado de Atividades Recentes */}
-          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between mb-3">
+          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/90 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2">
-                <Activity className="w-5 h-5 text-indigo-600" />
-                <h2 className="text-base font-bold text-slate-900">
-                  Histórico de Atividades — Quem Fez o Quê
+                <Activity aria-hidden="true" className="w-5 h-5 text-brand-700 shrink-0" />
+                <h2 className="text-base font-bold text-stone-900">
+                  Histórico de atividades — quem fez o quê
                 </h2>
               </div>
-              <span className="text-[11px] text-slate-400">Auditoria multi-tutor</span>
+              <span className="text-xs text-stone-600 font-medium">
+                Registro compartilhado
+              </span>
             </div>
 
-            <div className="divide-y divide-slate-100">
-              {recentActivities.slice(0, 5).map((log: any) => (
-                <div key={log.id || log._id} className="py-2.5 flex items-start gap-2.5 text-xs">
-                  <img
-                    src={log.user?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"}
-                    alt={log.user?.name || "Tutor"}
-                    className="w-6 h-6 rounded-full object-cover mt-0.5 ring-1 ring-slate-200"
-                  />
-                  <div className="flex-1">
-                    <span className="font-bold text-slate-900">{log.user?.name || "Tutor"}: </span>
-                    <span className="text-slate-600">{log.action}</span>
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      {safeFormat(log.timestamp, "dd/MM/yyyy 'às' HH:mm", { locale: ptBR }) || "Data não registrada"}
+            {recentActivities.length === 0 ? (
+              <p className="text-xs text-stone-600 py-2">
+                Nenhuma atividade recente registrada para este pet.
+              </p>
+            ) : (
+              <div className="divide-y divide-stone-100">
+                {recentActivities.slice(0, 5).map((log: any) => (
+                  <div
+                    key={log.id || log._id}
+                    className="py-3 flex items-start gap-3 text-xs"
+                  >
+                    <UserAvatar
+                      src={log.user?.avatar}
+                      name={log.user?.name || "Tutor"}
+                      size="sm"
+                      lazy
+                    />
+                    <div className="flex-1 min-w-0">
+                      <span className="font-bold text-stone-900">
+                        {log.user?.name || "Tutor"}:{" "}
+                      </span>
+                      <span className="text-stone-700">{log.action}</span>
+                      <div className="text-xs text-stone-600 mt-0.5 tabular-nums">
+                        {safeFormat(log.timestamp, "dd/MM/yyyy 'às' HH:mm", {
+                          locale: ptBR,
+                        }) || "Data não registrada"}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
         </div>
 
         {/* Coluna Direita (1 col): PREVISÃO DE COMPRAS & ESTOQUE */}
         <div className="space-y-6">
           {/* Card Previsão de Estoque do Pet Ativo */}
-          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between mb-3">
+          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/90 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
               <div className="flex items-center gap-2">
-                <ShoppingCart className="w-5 h-5 text-amber-600" />
-                <h2 className="text-base font-bold text-slate-900">Previsão de Compras</h2>
+                <ShoppingCart
+                  aria-hidden="true"
+                  className="w-5 h-5 text-amber-800 shrink-0"
+                />
+                <h2 className="text-base font-bold text-stone-900">
+                  Previsão de compras
+                </h2>
               </div>
-              <Link href="/estoque" className="text-xs text-emerald-700 font-bold hover:underline">
+              <Link
+                href="/estoque"
+                className="min-h-[36px] inline-flex items-center text-xs text-brand-800 font-bold hover:underline rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
+              >
                 Gerenciar
               </Link>
             </div>
@@ -1153,13 +1185,31 @@ export default function DashboardPage() {
             <div className="space-y-3">
               {data?.inventory?.map((item: any) => {
                 const fc = item.forecast;
+                const safeWindowDays = Math.max(
+                  1,
+                  (Number(item.purchaseLeadTimeDays) || 5) * 3
+                );
+                const progressPct = Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    Math.round(
+                      (Math.max(0, Number(fc?.daysRemaining) || 0) /
+                        safeWindowDays) *
+                        100
+                    )
+                  )
+                );
+
                 return (
                   <div
                     key={item.id}
-                    className="p-3 rounded-xl border border-slate-100 bg-slate-50/70 hover:bg-slate-50 transition"
+                    className="p-3.5 rounded-xl border border-stone-200/80 bg-surface-warm/70"
                   >
-                    <div className="flex items-start justify-between gap-2 mb-1.5">
-                      <span className="font-bold text-slate-800 text-xs">{item.name}</span>
+                    <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                      <span className="font-bold text-stone-900 text-xs">
+                        {item.name}
+                      </span>
                       <StockForecastBadge
                         status={fc.status}
                         overdueDays={fc.overdueDays}
@@ -1167,39 +1217,47 @@ export default function DashboardPage() {
                       />
                     </div>
 
-                    <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                    <div className="flex items-center justify-between text-xs text-stone-600 mb-1 tabular-nums">
                       <span>Restam:</span>
-                      <strong className="text-slate-800">
-                        {item.currentQuantity} {item.unit} ({Math.round(fc.daysRemaining)} dias)
+                      <strong className="text-stone-900">
+                        {item.currentQuantity} {item.unit} (
+                        {Math.round(Number(fc.daysRemaining) || 0)} dias)
                       </strong>
                     </div>
 
-                    <div className="flex items-center justify-between text-xs text-slate-500">
+                    <div className="flex items-center justify-between text-xs text-stone-600 tabular-nums">
                       <span>Comprar até:</span>
                       <strong
                         className={
-                          fc.status === "COMPRAR AGORA" || fc.status === "SEM ESTOQUE"
-                            ? "text-red-700"
-                            : "text-slate-800"
+                          fc.status === "COMPRAR AGORA" ||
+                          fc.status === "SEM ESTOQUE"
+                            ? "text-rose-800"
+                            : "text-stone-900"
                         }
                       >
                         {fc.comprarAteLabel}
                       </strong>
                     </div>
 
-                    {/* Barra de progresso visual do estoque */}
-                    <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden mt-2">
+                    {/* Barra de progresso semântica do estoque */}
+                    <div
+                      role="progressbar"
+                      aria-valuenow={progressPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={`Nível estimado de estoque de ${item.name}`}
+                      className="w-full bg-stone-200 h-2 rounded-full overflow-hidden mt-2.5"
+                    >
                       <div
                         className={`h-full ${
-                          fc.status === "COMPRAR AGORA" || fc.status === "SEM ESTOQUE"
-                            ? "bg-red-500"
+                          fc.status === "COMPRAR AGORA" ||
+                          fc.status === "SEM ESTOQUE"
+                            ? "bg-rose-600"
                             : fc.status === "ATENÇÃO"
-                            ? "bg-amber-500"
-                            : "bg-emerald-500"
+                            ? "bg-pet-amber"
+                            : "bg-brand-600"
                         }`}
-                        style={{
-                          width: `${Math.min(100, (fc.daysRemaining / (item.purchaseLeadTimeDays * 3)) * 100)}%`,
-                        }}
+                        style={{ width: `${progressPct}%` }}
                       />
                     </div>
                   </div>
@@ -1209,30 +1267,46 @@ export default function DashboardPage() {
           </section>
 
           {/* Lista de Compras Compartilhada Rápida */}
-          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
-            <div className="flex items-center justify-between mb-3">
+          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/90 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                <h2 className="text-base font-bold text-slate-900">Lista Compartilhada</h2>
+                <CheckCircle2
+                  aria-hidden="true"
+                  className="w-5 h-5 text-brand-700 shrink-0"
+                />
+                <h2 className="text-base font-bold text-stone-900">
+                  Lista compartilhada
+                </h2>
               </div>
-              <Link href="/compras" className="text-xs text-emerald-700 font-bold hover:underline">
+              <Link
+                href="/compras"
+                className="min-h-[36px] inline-flex items-center text-xs text-brand-800 font-bold hover:underline rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
+              >
                 Abrir lista →
               </Link>
             </div>
 
             {shoppingPending.length === 0 ? (
-              <p className="text-xs text-slate-400 py-2">Nenhum item pendente de compra.</p>
+              <p className="text-xs text-stone-600 py-2">
+                Nenhum item pendente de compra.
+              </p>
             ) : (
               <ul className="space-y-2">
                 {shoppingPending.map((shop: any) => (
                   <li
                     key={shop.id}
-                    className="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-100 text-xs"
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-surface-warm border border-stone-200/80 text-xs"
                   >
-                    <span className="font-semibold text-slate-800">
-                      ☐ {shop.customName || shop.inventoryItem?.name}
+                    <span className="font-semibold text-stone-900 flex items-center gap-2 min-w-0">
+                      <Square
+                        aria-hidden="true"
+                        className="w-3.5 h-3.5 text-stone-500 shrink-0"
+                      />
+                      <span className="truncate">
+                        {shop.customName || shop.inventoryItem?.name}
+                      </span>
                     </span>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-xs text-stone-600 tabular-nums shrink-0">
                       {shop.quantity ? `${shop.quantity} ${shop.unit || ""}` : ""}
                     </span>
                   </li>
@@ -1261,192 +1335,31 @@ export default function DashboardPage() {
       )}
 
       {/* Modal: Registrar Exceção de Alimentação (Jejum / Não Comeu) */}
-      {feedingExceptionModalOpen && selectedRacaoForException && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
-                  <AlertTriangle className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">
-                    Registrar Exceção de Alimentação
-                  </h3>
-                  <p className="text-[11px] text-slate-500">{selectedRacaoForException.name}</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setFeedingExceptionModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleFeedingExceptionSubmit} className="space-y-4 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">
-                  Quantidade que NÃO foi consumida:
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min="1"
-                    max="5000"
-                    value={exceptionGrams}
-                    onChange={(e) => setExceptionGrams(Math.max(1, Number(e.target.value)))}
-                    className="flex-1 px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-900 text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                  />
-                  <span className="text-slate-500 font-semibold">{selectedRacaoForException.unit || "g"}</span>
-                </div>
-                <div className="flex gap-2 mt-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setExceptionGrams(200)}
-                    className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-900 rounded-lg text-[11px] font-semibold transition"
-                  >
-                    200g (Refeição)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExceptionGrams(400)}
-                    className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-900 rounded-lg text-[11px] font-semibold transition"
-                  >
-                    400g (Dia Todo)
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">
-                  Motivo da Exceção:
-                </label>
-                <select
-                  value={exceptionReason}
-                  onChange={(e) => setExceptionReason(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none font-medium text-slate-800"
-                >
-                  <option value="Jejum para exames / cirurgia">Jejum para exames / cirurgia</option>
-                  <option value="Não comeu a porção da manhã">Não comeu a porção da manhã</option>
-                  <option value="Não comeu a porção da noite">Não comeu a porção da noite</option>
-                  <option value="Sobrou ração no pote">Sobrou ração no pote</option>
-                  <option value="Apetite reduzido / comeu menos">Apetite reduzido / comeu menos</option>
-                  <option value="Outro">Outro motivo...</option>
-                </select>
-
-                {exceptionReason === "Outro" && (
-                  <input
-                    type="text"
-                    placeholder="Descreva o motivo..."
-                    value={customExceptionReason}
-                    onChange={(e) => setCustomExceptionReason(e.target.value)}
-                    className="mt-2 w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                  />
-                )}
-              </div>
-
-              <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-200/80 text-[11px] text-amber-900 leading-relaxed">
-                💡 <strong>Efeito no estoque:</strong> Como o PetRec deduz o consumo regular automaticamente, registrar esta exceção manterá <strong>+{exceptionGrams}g</strong> no estoque disponível.
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setFeedingExceptionModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl transition shadow-xs"
-                >
-                  Confirmar Exceção
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <FeedingExceptionModal
+        isOpen={feedingExceptionModalOpen}
+        racao={selectedRacaoForException}
+        onClose={() => {
+          setFeedingExceptionModalOpen(false);
+          setSelectedRacaoForException(null);
+        }}
+        onSubmit={handleFeedingExceptionSubmit}
+      />
 
       {/* Modal: Pular Dose de Medicamento (Exceção) */}
-      {skipMedModalOpen && selectedAdmToSkip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center">
-                  <Pill className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">
-                    Pular Dose (Registrar Exceção)
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {selectedAdmToSkip.medication?.name} • Horário: {safeFormat(selectedAdmToSkip.scheduledAt, "HH:mm")}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setSkipMedModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmSkipMed} className="space-y-4 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">
-                  Motivo de não ter administrado:
-                </label>
-                <select
-                  value={skipMedReason}
-                  onChange={(e) => setSkipMedReason(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-rose-500 focus:outline-none font-medium text-slate-800"
-                >
-                  <option value="Vomitou / recusou o medicamento">Vomitou / recusou o medicamento</option>
-                  <option value="Esqueci de administrar no horário">Esqueci de administrar no horário</option>
-                  <option value="Jejum / orientação veterinária">Jejum / orientação veterinária</option>
-                  <option value="Animal ausente (viagem / clínica)">Animal ausente (viagem / clínica)</option>
-                  <option value="Outro">Outro motivo...</option>
-                </select>
-
-                {skipMedReason === "Outro" && (
-                  <input
-                    type="text"
-                    placeholder="Descreva o motivo..."
-                    value={customSkipReason}
-                    onChange={(e) => setCustomSkipReason(e.target.value)}
-                    className="mt-2 w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                  />
-                )}
-              </div>
-
-              <div className="bg-rose-50/70 p-3 rounded-xl border border-rose-200/80 text-[11px] text-rose-900 leading-relaxed">
-                💡 <strong>Efeito no estoque:</strong> Ao marcar esta dose como pulada, o PetRec garante que <strong>{selectedAdmToSkip.quantity} {selectedAdmToSkip.medication?.unit || "dose"}</strong> permaneça no estoque disponível do medicamento.
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setSkipMedModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
-                >
-                  Voltar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl transition shadow-xs"
-                >
-                  Confirmar Pulo de Dose
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <SkipMedicationModal
+        isOpen={skipMedModalOpen}
+        administration={selectedAdmToSkip}
+        formattedTime={
+          selectedAdmToSkip
+            ? safeFormat(selectedAdmToSkip.scheduledAt, "HH:mm") || "--:--"
+            : "--:--"
+        }
+        onClose={() => {
+          setSkipMedModalOpen(false);
+          setSelectedAdmToSkip(null);
+        }}
+        onSubmit={handleConfirmSkipMed}
+      />
     </div>
   );
 }
