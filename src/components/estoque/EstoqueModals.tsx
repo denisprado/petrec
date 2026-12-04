@@ -99,7 +99,6 @@ function InventoryItemFormFields({
   const leadTimeId = useId();
   const notesId = useId();
   const purchaseUrlId = useId();
-  const prescriptionId = useId();
 
   return (
     <>
@@ -253,23 +252,6 @@ function InventoryItemFormFields({
           Usado nos alertas de estoque baixo. Em lojas parceiras, o link pode incluir
           tag de afiliado sem custo extra para você.
         </span>
-      </div>
-
-      <div className="flex items-start gap-2.5 pt-1">
-        <input
-          id={prescriptionId}
-          type="checkbox"
-          checked={values.requiresPrescription}
-          onChange={(e) => onChange("requiresPrescription", e.target.checked)}
-          className="mt-1 w-4 h-4 rounded accent-brand-700 border-stone-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
-        />
-        <label
-          htmlFor={prescriptionId}
-          className="text-xs font-semibold text-stone-800 cursor-pointer leading-relaxed"
-        >
-          Exige receita médica (exibe lembrete antecipado de renovação com o
-          veterinário nos alertas)
-        </label>
       </div>
     </>
   );
