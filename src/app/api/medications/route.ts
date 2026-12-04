@@ -62,6 +62,7 @@ export async function POST(request: Request) {
       quantityPerAdministration = 1,
       initialStockQuantity = 0,
       purchaseLeadTimeDays = 5,
+      requiresPrescription = false,
       notes,
     } = body;
 
@@ -88,6 +89,7 @@ export async function POST(request: Request) {
       quantityPerAdministration: Number(quantityPerAdministration) || 1,
       initialStockQuantity: Number(initialStockQuantity) || 0,
       purchaseLeadTimeDays: Number(purchaseLeadTimeDays) || 5,
+      requiresPrescription: Boolean(requiresPrescription),
       status: "active",
       notes: notes || undefined,
     });
@@ -135,6 +137,7 @@ export async function PUT(request: Request) {
       quantityPerAdministration,
       currentQuantity,
       purchaseLeadTimeDays = 5,
+      requiresPrescription,
       notes,
     } = body;
 
@@ -162,6 +165,9 @@ export async function PUT(request: Request) {
       quantityPerAdministration: Number(quantityPerAdministration) || 1,
       currentQuantity: Number.isFinite(parsedQty) ? parsedQty : 0,
       purchaseLeadTimeDays: Number(purchaseLeadTimeDays) || 5,
+      ...(requiresPrescription !== undefined
+        ? { requiresPrescription: Boolean(requiresPrescription) }
+        : {}),
       notes: notes ? String(notes).trim() : "",
     });
 

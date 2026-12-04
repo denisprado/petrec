@@ -91,6 +91,7 @@ export function MedicationModal({
   const [leadTimeDays, setLeadTimeDays] = useState("5");
   const [instructions, setInstructions] = useState("");
   const [veterinarian, setVeterinarian] = useState("");
+  const [requiresPrescription, setRequiresPrescription] = useState(false);
   const [notes, setNotes] = useState("");
 
   const [loading, setLoading] = useState(false);
@@ -122,9 +123,11 @@ export function MedicationModal({
       if (initialData.inventoryItem) {
         setStockQuantity(String(initialData.inventoryItem.currentQuantity ?? 0));
         setLeadTimeDays(String(initialData.inventoryItem.purchaseLeadTimeDays ?? 5));
+        setRequiresPrescription(Boolean(initialData.inventoryItem.requiresPrescription));
       } else {
         setStockQuantity("0");
         setLeadTimeDays("5");
+        setRequiresPrescription(false);
       }
     } else {
       setName("");
@@ -138,6 +141,7 @@ export function MedicationModal({
       setLeadTimeDays("5");
       setInstructions("");
       setVeterinarian("");
+      setRequiresPrescription(false);
       setNotes("");
     }
     setErrorMsg(null);
@@ -201,6 +205,7 @@ export function MedicationModal({
             times,
             initialStockQuantity: parseFloat(stockQuantity) || 0,
             purchaseLeadTimeDays: parseInt(leadTimeDays) || 5,
+            requiresPrescription,
             instructions: instructions.trim() || null,
             veterinarian: veterinarian.trim() || null,
             notes: notes.trim() || null,
@@ -240,6 +245,7 @@ export function MedicationModal({
             times,
             currentQuantity: Number.isFinite(parsedQty) ? parsedQty : 0,
             purchaseLeadTimeDays: parseInt(leadTimeDays) || 5,
+            requiresPrescription,
             instructions: instructions.trim() || null,
             veterinarian: veterinarian.trim() || null,
             notes: notes.trim() || null,
@@ -579,6 +585,23 @@ export function MedicationModal({
                   onChange={(e) => setVeterinarian(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 focus:bg-white focus:outline-emerald-600 focus:border-transparent transition"
                 />
+              </div>
+
+              <div className="flex items-start gap-2.5 pt-1">
+                <input
+                  id="medication-requires-prescription"
+                  type="checkbox"
+                  checked={requiresPrescription}
+                  onChange={(e) => setRequiresPrescription(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-emerald-600 border-slate-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                />
+                <label
+                  htmlFor="medication-requires-prescription"
+                  className="text-xs font-semibold text-slate-700 cursor-pointer leading-relaxed"
+                >
+                  Exige receita médica (exibe lembrete antecipado de renovação com o
+                  veterinário nos alertas)
+                </label>
               </div>
 
               <div>

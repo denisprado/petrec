@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useEffect, useId, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   Edit2,
   Lightbulb,
   Package,
+  Pill,
   Plus,
   Trash2,
 } from "lucide-react";
@@ -36,7 +38,6 @@ export type TransactionType =
 export const INVENTORY_CATEGORY_OPTIONS = [
   { value: "racao", label: "Ração" },
   { value: "petisco", label: "Petisco" },
-  { value: "medicamento", label: "Medicamento" },
   { value: "suplemento", label: "Suplemento" },
   { value: "higiene", label: "Higiene" },
   { value: "outro", label: "Outro" },
@@ -128,12 +129,22 @@ function InventoryItemFormFields({
             onChange={(e) => onChange("category", e.target.value)}
             className={FIELD_CLASS}
           >
+            {values.category === "medicamento" && (
+              <option value="medicamento">Medicamento</option>
+            )}
             {INVENTORY_CATEGORY_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
             ))}
           </select>
+          <Link
+            href="/medicamentos"
+            className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:text-brand-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 rounded"
+          >
+            <Pill aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+            <span>Cadastrar medicamento na aba Medicamentos</span>
+          </Link>
         </div>
 
         <div>
@@ -737,7 +748,7 @@ export function NewInventoryItemModal({
       isOpen={isOpen}
       onClose={onClose}
       title="Cadastrar Item no Estoque"
-      subtitle="Adicione rações, medicamentos, suplementos ou petiscos com controle de duração e compra."
+      subtitle="Adicione rações, suplementos, petiscos ou itens de higiene com controle de duração e compra."
       icon={<Plus aria-hidden="true" className="w-4 h-4" />}
       iconContainerClassName="bg-brand-50 text-brand-700"
       maxWidthClassName="max-w-md"

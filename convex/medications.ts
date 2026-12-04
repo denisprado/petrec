@@ -273,6 +273,7 @@ export const create = mutation({
     quantityPerAdministration: v.number(),
     initialStockQuantity: v.number(),
     purchaseLeadTimeDays: v.number(),
+    requiresPrescription: v.optional(v.boolean()),
     status: v.optional(v.string()), // "active" | "pending_tutor_approval"
     notes: v.optional(v.string()),
   },
@@ -349,6 +350,7 @@ export const create = mutation({
           currentQuantity: effectiveInitialQty,
           dailyConsumption,
           purchaseLeadTimeDays: args.purchaseLeadTimeDays,
+          requiresPrescription: args.requiresPrescription === true ? true : undefined,
           status: computed.status,
           estimatedEndDate: computed.estimatedEndDate,
         });
@@ -362,6 +364,7 @@ export const create = mutation({
           currentQuantity: args.initialStockQuantity,
           dailyConsumption,
           purchaseLeadTimeDays: args.purchaseLeadTimeDays,
+          requiresPrescription: args.requiresPrescription === true ? true : undefined,
           referenceDate: now.toISOString(),
           status: computed.status,
           estimatedEndDate: computed.estimatedEndDate,
@@ -422,6 +425,7 @@ export const update = mutation({
     quantityPerAdministration: v.number(),
     currentQuantity: v.number(),
     purchaseLeadTimeDays: v.number(),
+    requiresPrescription: v.optional(v.boolean()),
     notes: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -492,6 +496,9 @@ export const update = mutation({
         currentQuantity: args.currentQuantity,
         dailyConsumption,
         purchaseLeadTimeDays: args.purchaseLeadTimeDays,
+        ...(args.requiresPrescription !== undefined
+          ? { requiresPrescription: args.requiresPrescription ? true : undefined }
+          : {}),
         status: computed.status,
         estimatedEndDate: computed.estimatedEndDate,
         ...(computed.status === "OK"
@@ -508,6 +515,7 @@ export const update = mutation({
         currentQuantity: args.currentQuantity,
         dailyConsumption,
         purchaseLeadTimeDays: args.purchaseLeadTimeDays,
+        requiresPrescription: args.requiresPrescription === true ? true : undefined,
         referenceDate: now.toISOString(),
         status: computed.status,
         estimatedEndDate: computed.estimatedEndDate,
