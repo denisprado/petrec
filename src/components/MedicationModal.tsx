@@ -10,10 +10,12 @@ import {
   Trash2,
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Plus,
   PackageCheck,
   Calendar,
 } from "lucide-react";
+import { getDefaultStorePreview } from "@/lib/affiliateLinks";
 
 interface MedicationModalProps {
   isOpen: boolean;
@@ -551,6 +553,47 @@ export function MedicationModal({
                 </span>
               </div>
             </div>
+
+            {(() => {
+              const manualUrl =
+                mode === "edit" ? initialData?.inventoryItem?.purchaseUrl : undefined;
+              const cleanName = name.trim();
+              const cleanDosage = dosage.trim();
+              const combinedName =
+                cleanDosage &&
+                !cleanName.toLowerCase().includes(cleanDosage.toLowerCase())
+                  ? `${cleanName} ${cleanDosage}`.trim()
+                  : cleanName;
+              const autoPreview = getDefaultStorePreview(combinedName);
+              if (manualUrl) {
+                return (
+                  <p className="mt-3 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                    Link de farmácia manual configurado no estoque tem prioridade sobre o link automático.
+                  </p>
+                );
+              }
+              if (!autoPreview) return null;
+              return (
+                <div className="mt-3 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Link automático de recompra: se nenhum link manual for cadastrado, vamos buscar{" "}
+                    <strong className="text-slate-900">
+                      &quot;{autoPreview.searchTerm}&quot;
+                    </strong>{" "}
+                    na {autoPreview.storeName}.
+                  </span>
+                  <a
+                    href={autoPreview.previewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:text-emerald-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded"
+                  >
+                    <span>Testar busca</span>
+                    <ExternalLink aria-hidden="true" className="w-3 h-3 shrink-0" />
+                  </a>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Seção 4: Instruções & Veterinário */}

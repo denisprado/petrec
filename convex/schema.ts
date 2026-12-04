@@ -275,6 +275,7 @@ export default defineSchema({
     petId: v.id("pets"),
     userId: v.optional(v.id("users")),
     channel: v.string(), // "web" | "whatsapp"
+    source: v.optional(v.string()), // "manual" | "generated"
     targetHost: v.string(),
     affiliateTagApplied: v.boolean(),
     clickedAt: v.number(),

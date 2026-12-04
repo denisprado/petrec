@@ -373,7 +373,10 @@ export async function checkAndSendLowStockAlerts(params: {
             let actionParam = "Acesse o painel PetRec para registrar sua reposição.";
 
             if (canViewFinancials) {
-              const recompraUrl = itemMeta?.purchaseUrl
+              const hasRecompraLink = Boolean(
+                itemMeta?.purchaseUrl || primaryItem.name?.trim()
+              );
+              const recompraUrl = hasRecompraLink
                 ? buildAbsoluteRecompraUrl(
                     primaryItem.id,
                     "whatsapp",
@@ -383,7 +386,7 @@ export async function checkAndSendLowStockAlerts(params: {
 
               if (itemMeta?.requiresPrescription) {
                 actionParam = recompraUrl
-                  ? `Item com receita: solicite renovação ao veterinário. Farmácia: ${recompraUrl}`
+                  ? `Item com receita: solicite renovação ao veterinário. Link para recompra: ${recompraUrl}`
                   : "Item com receita: solicite a renovação da receita ao veterinário com antecedência.";
               } else if (recompraUrl) {
                 actionParam = recompraUrl;

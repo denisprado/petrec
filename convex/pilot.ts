@@ -113,6 +113,10 @@ export const getPilotMetrics = query({
       web: monthClicks.filter((c) => c.channel === "web").length,
       whatsapp: monthClicks.filter((c) => c.channel === "whatsapp").length,
     };
+    const clicksBySource = {
+      manual: monthClicks.filter((c) => c.source !== "generated").length,
+      generated: monthClicks.filter((c) => c.source === "generated").length,
+    };
     const taggedClicks = monthClicks.filter((c) => c.affiliateTagApplied).length;
 
     const totalTextMessages = usageRows.reduce((acc, r) => acc + r.textCount, 0);
@@ -143,6 +147,7 @@ export const getPilotMetrics = query({
         totalInMonth: monthClicks.length,
         totalAllTime: allClicks.length,
         byChannel: clicksByChannel,
+        bySource: clicksBySource,
         affiliateTagAppliedCount: taggedClicks,
       },
       whatsappUsage: {

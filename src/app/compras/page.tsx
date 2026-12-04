@@ -5,9 +5,11 @@ import { useApp } from "@/context/AppContext";
 import { AccessibleModal } from "@/components/ui/AccessibleModal";
 import { FeedbackToast, useFeedbackToast } from "@/components/ui/FeedbackToast";
 import { formatSafeDate } from "@/lib/dateUtils";
+import { buildRecompraPath, getDefaultStoreName } from "@/lib/affiliateLinks";
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   Lock,
   Plus,
@@ -74,6 +76,7 @@ export default function ComprasPage() {
   } = useApp();
 
   const { toast, showSuccess, showError, clearToast } = useFeedbackToast();
+  const defaultStoreName = getDefaultStoreName();
   const baseId = useId();
 
   const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>([]);
@@ -524,7 +527,11 @@ export default function ComprasPage() {
                             const reqRx = Boolean(
                               (linkedInv as any)?.requiresPrescription
                             );
-                            if (!url && !reqRx) return null;
+                            const linkedName =
+                              (linkedInv as any)?.name || itemName;
+                            if (!rawLinkedId || (!url && !linkedName.trim())) {
+                              return null;
+                            }
                             const targetId = String(
                               (linkedInv as any)?.id ||
                                 (linkedInv as any)?._id ||
@@ -537,16 +544,21 @@ export default function ComprasPage() {
                                     Exige receita
                                   </span>
                                 )}
-                                {url && (
-                                  <a
-                                    href={`/api/recompra/${encodeURIComponent(targetId)}?channel=web`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="min-h-[40px] px-3 py-1.5 bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold rounded-lg transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
-                                  >
-                                    {reqRx ? "Abrir farmácia" : "Recomprar"}
-                                  </a>
-                                )}
+                                <a
+                                  href={buildRecompraPath(targetId, "web")}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[40px] px-3 py-1.5 bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold rounded-lg transition inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
+                                >
+                                  <span>
+                                    {url
+                                      ? reqRx
+                                        ? "Abrir farmácia"
+                                        : "Recomprar"
+                                      : `Comprar na ${defaultStoreName}`}
+                                  </span>
+                                  <ExternalLink aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                                </a>
                               </>
                             );
                           })()}

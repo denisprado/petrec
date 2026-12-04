@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertTriangle,
   Edit2,
+  ExternalLink,
   Lightbulb,
   Package,
   Pill,
@@ -12,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AccessibleModal } from "@/components/ui/AccessibleModal";
+import { getDefaultStorePreview } from "@/lib/affiliateLinks";
 import type { StockCalculationResult } from "@/lib/stockCalculation";
 
 export interface InventoryItemRecord {
@@ -252,6 +254,31 @@ function InventoryItemFormFields({
           Usado nos alertas de estoque baixo. Em lojas parceiras, o link pode incluir
           tag de afiliado sem custo extra para você.
         </span>
+        {!values.purchaseUrl.trim() &&
+          (() => {
+            const autoPreview = getDefaultStorePreview(values.name);
+            if (!autoPreview) return null;
+            return (
+              <div className="mt-2 p-2.5 bg-brand-50/70 border border-brand-700/20 rounded-xl text-xs text-stone-700 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Sem link? Vamos buscar{" "}
+                  <strong className="text-stone-900">
+                    &quot;{autoPreview.searchTerm}&quot;
+                  </strong>{" "}
+                  na {autoPreview.storeName}.
+                </span>
+                <a
+                  href={autoPreview.previewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-bold text-brand-700 hover:text-brand-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 rounded"
+                >
+                  <span>Testar busca</span>
+                  <ExternalLink aria-hidden="true" className="w-3 h-3 shrink-0" />
+                </a>
+              </div>
+            );
+          })()}
       </div>
     </>
   );

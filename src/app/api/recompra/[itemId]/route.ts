@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../convex/_generated/api";
 import { Id } from "../../../../../convex/_generated/dataModel";
-import { applyAffiliateTag } from "@/lib/affiliateLinks";
+import { RecompraSource, resolveRecompraTarget } from "@/lib/affiliateLinks";
 import { getSessionFromRequest } from "@/lib/session";
 
 const convex = new ConvexHttpClient(
@@ -38,16 +38,24 @@ export async function GET(
     item = null;
   }
 
-  if (!item || !item.purchaseUrl) {
+  if (!item || (!item.purchaseUrl && !item.name?.trim())) {
     return NextResponse.json(
       { error: "Link de recompra não encontrado para este item." },
       { status: 404 }
     );
   }
 
-  let tagged: { url: string; targetHost: string; affiliateTagApplied: boolean };
+  let tagged: {
+    url: string;
+    targetHost: string;
+    affiliateTagApplied: boolean;
+    source: RecompraSource;
+  };
   try {
-    tagged = applyAffiliateTag(item.purchaseUrl);
+    tagged = resolveRecompraTarget({
+      name: item.name,
+      purchaseUrl: item.purchaseUrl,
+    });
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "URL de destino inválida." },
@@ -69,6 +77,7 @@ export async function GET(
         petId: item.petId,
         userId: clickUserId,
         channel,
+        source: tagged.source,
         targetHost: tagged.targetHost,
         affiliateTagApplied: tagged.affiliateTagApplied,
       }),

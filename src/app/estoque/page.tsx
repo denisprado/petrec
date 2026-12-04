@@ -13,10 +13,12 @@ import {
   TransactionType,
 } from "@/components/estoque/EstoqueModals";
 import { formatSafeDate } from "@/lib/dateUtils";
+import { buildRecompraPath, getDefaultStoreName } from "@/lib/affiliateLinks";
 import {
   AlertTriangle,
   Boxes,
   Edit2,
+  ExternalLink,
   Minus,
   PenLine,
   Plus,
@@ -231,6 +233,7 @@ export default function EstoquePage() {
   }, []);
 
   const effectivePetId = activePetId || pets[0]?.id || "";
+  const defaultStoreName = getDefaultStoreName();
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-4 sm:py-6 space-y-6">
@@ -570,40 +573,38 @@ export default function EstoquePage() {
                       )}
 
                       {permissions?.canViewFinancials &&
-                        (isCriticalStatus || fc?.status === "ATENÇÃO") && (
+                        (item.purchaseUrl || item.name?.trim()) && (
                           <div className="mt-2.5 pt-2.5 border-t border-stone-200/80 space-y-2">
-                            {item.requiresPrescription ? (
-                              <>
-                                <p className="text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
-                                  Item com receita: solicite a renovação ao
-                                  veterinário com antecedência.
-                                </p>
-                                {item.purchaseUrl && (
-                                  <a
-                                    href={`/api/recompra/${encodeURIComponent(item.id)}?channel=web`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="min-h-[40px] w-full px-3 py-2 bg-white hover:bg-amber-50 text-amber-950 border border-amber-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-800"
-                                  >
-                                    <span>Abrir link da farmácia</span>
-                                  </a>
-                                )}
-                              </>
-                            ) : item.purchaseUrl ? (
-                              <>
-                                <a
-                                  href={`/api/recompra/${encodeURIComponent(item.id)}?channel=web`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="min-h-[40px] w-full px-3 py-2 bg-brand-700 hover:bg-brand-800 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
-                                >
-                                  <span>Recomprar agora</span>
-                                </a>
-                                <p className="text-xs text-stone-600">
-                                  Link de parceiro afiliado (sem custo extra).
-                                </p>
-                              </>
-                            ) : null}
+                            {item.requiresPrescription && (
+                              <p className="text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                                Item com receita: solicite a renovação ao
+                                veterinário com antecedência.
+                              </p>
+                            )}
+                            <a
+                              href={buildRecompraPath(item.id, "web")}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`min-h-[40px] w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 ${
+                                isCriticalStatus || fc?.status === "ATENÇÃO"
+                                  ? "bg-brand-700 hover:bg-brand-800 text-white shadow-sm focus-visible:ring-brand-700 focus-visible:ring-offset-2"
+                                  : item.requiresPrescription
+                                  ? "bg-white hover:bg-amber-50 text-amber-950 border border-amber-300 focus-visible:ring-amber-800"
+                                  : "bg-white hover:bg-brand-50 text-brand-800 border border-brand-700/30 focus-visible:ring-brand-700"
+                              }`}
+                            >
+                              <span>
+                                {item.purchaseUrl
+                                  ? item.requiresPrescription
+                                    ? "Abrir farmácia"
+                                    : "Recomprar agora"
+                                  : `Comprar na ${defaultStoreName}`}
+                              </span>
+                              <ExternalLink aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                            </a>
+                            <p className="text-xs text-stone-600">
+                              Link de parceiro afiliado (sem custo extra).
+                            </p>
                           </div>
                         )}
                     </div>
