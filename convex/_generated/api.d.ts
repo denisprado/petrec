@@ -15,6 +15,7 @@ import type * as inventory from "../inventory.js";
 import type * as medications from "../medications.js";
 import type * as notificationPrefs from "../notificationPrefs.js";
 import type * as pets from "../pets.js";
+import type * as pilot from "../pilot.js";
 import type * as seed from "../seed.js";
 import type * as timeUtils from "../timeUtils.js";
 import type * as users from "../users.js";
@@ -34,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   medications: typeof medications;
   notificationPrefs: typeof notificationPrefs;
   pets: typeof pets;
+  pilot: typeof pilot;
   seed: typeof seed;
   timeUtils: typeof timeUtils;
   users: typeof users;

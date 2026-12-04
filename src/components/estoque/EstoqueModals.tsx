@@ -22,6 +22,8 @@ export interface InventoryItemRecord {
   dailyConsumption: number;
   purchaseLeadTimeDays?: number;
   notes?: string;
+  purchaseUrl?: string;
+  requiresPrescription?: boolean;
   forecast?: StockCalculationResult | null;
 }
 
@@ -61,6 +63,8 @@ interface ItemFormState {
   dailyConsumption: string;
   leadTime: string;
   notes: string;
+  purchaseUrl: string;
+  requiresPrescription: boolean;
 }
 
 interface InventoryItemFormFieldsProps {
@@ -93,6 +97,8 @@ function InventoryItemFormFields({
   const dailyConsumptionId = useId();
   const leadTimeId = useId();
   const notesId = useId();
+  const purchaseUrlId = useId();
+  const prescriptionId = useId();
 
   return (
     <>
@@ -218,6 +224,41 @@ function InventoryItemFormFields({
           onChange={(e) => onChange("notes", e.target.value)}
           className={FIELD_CLASS}
         />
+      </div>
+
+      <div>
+        <label htmlFor={purchaseUrlId} className={LABEL_CLASS}>
+          Link de recompra ou farmácia (opcional, https://)
+        </label>
+        <input
+          id={purchaseUrlId}
+          type="url"
+          placeholder="https://www.loja.com.br/produto"
+          value={values.purchaseUrl}
+          onChange={(e) => onChange("purchaseUrl", e.target.value)}
+          className={FIELD_CLASS}
+        />
+        <span className={HINT_CLASS}>
+          Usado nos alertas de estoque baixo. Em lojas parceiras, o link pode incluir
+          tag de afiliado sem custo extra para você.
+        </span>
+      </div>
+
+      <div className="flex items-start gap-2.5 pt-1">
+        <input
+          id={prescriptionId}
+          type="checkbox"
+          checked={values.requiresPrescription}
+          onChange={(e) => onChange("requiresPrescription", e.target.checked)}
+          className="mt-1 w-4 h-4 rounded accent-brand-700 border-stone-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
+        />
+        <label
+          htmlFor={prescriptionId}
+          className="text-xs font-semibold text-stone-800 cursor-pointer leading-relaxed"
+        >
+          Exige receita médica (exibe lembrete antecipado de renovação com o
+          veterinário nos alertas)
+        </label>
       </div>
     </>
   );
@@ -486,6 +527,8 @@ export function EditInventoryItemModal({
     dailyConsumption: "",
     leadTime: "7",
     notes: "",
+    purchaseUrl: "",
+    requiresPrescription: false,
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -499,6 +542,8 @@ export function EditInventoryItemModal({
         dailyConsumption: String(item.dailyConsumption ?? 0),
         leadTime: String(item.purchaseLeadTimeDays ?? 7),
         notes: item.notes || "",
+        purchaseUrl: item.purchaseUrl || "",
+        requiresPrescription: Boolean(item.requiresPrescription),
       });
     }
   }, [item]);
@@ -528,6 +573,8 @@ export function EditInventoryItemModal({
           dailyConsumption: parseFloat(form.dailyConsumption || "0"),
           purchaseLeadTimeDays: parseInt(form.leadTime || "7", 10),
           notes: form.notes.trim(),
+          purchaseUrl: form.purchaseUrl.trim(),
+          requiresPrescription: form.requiresPrescription,
           userId: currentUserId,
         }),
       });
@@ -621,6 +668,8 @@ const INITIAL_NEW_FORM: ItemFormState = {
   dailyConsumption: "",
   leadTime: "7",
   notes: "",
+  purchaseUrl: "",
+  requiresPrescription: false,
 };
 
 export function NewInventoryItemModal({
@@ -660,6 +709,8 @@ export function NewInventoryItemModal({
           dailyConsumption: parseFloat(form.dailyConsumption || "0"),
           purchaseLeadTimeDays: parseInt(form.leadTime || "7", 10),
           notes: form.notes.trim(),
+          purchaseUrl: form.purchaseUrl.trim(),
+          requiresPrescription: form.requiresPrescription,
           userId: currentUserId,
         }),
       });

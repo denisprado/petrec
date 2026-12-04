@@ -127,6 +127,8 @@ export const createItem = mutation({
     dailyConsumption: v.number(),
     purchaseLeadTimeDays: v.number(),
     notes: v.optional(v.string()),
+    purchaseUrl: v.optional(v.string()),
+    requiresPrescription: v.optional(v.boolean()),
     userId: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
@@ -198,6 +200,8 @@ export const createItem = mutation({
       status: computed.status,
       estimatedEndDate: computed.estimatedEndDate,
       notes: args.notes,
+      purchaseUrl: args.purchaseUrl,
+      requiresPrescription: args.requiresPrescription,
     });
 
     if (args.currentQuantity > 0) {
@@ -235,6 +239,8 @@ export const updateItem = mutation({
     dailyConsumption: v.optional(v.number()),
     purchaseLeadTimeDays: v.optional(v.number()),
     notes: v.optional(v.string()),
+    purchaseUrl: v.optional(v.union(v.string(), v.null())),
+    requiresPrescription: v.optional(v.boolean()),
     userId: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
@@ -249,6 +255,12 @@ export const updateItem = mutation({
     if (args.dailyConsumption !== undefined) patch.dailyConsumption = args.dailyConsumption;
     if (args.purchaseLeadTimeDays !== undefined) patch.purchaseLeadTimeDays = args.purchaseLeadTimeDays;
     if (args.notes !== undefined) patch.notes = args.notes;
+    if (args.purchaseUrl !== undefined) {
+      patch.purchaseUrl = args.purchaseUrl === null || args.purchaseUrl === "" ? undefined : args.purchaseUrl;
+    }
+    if (args.requiresPrescription !== undefined) {
+      patch.requiresPrescription = args.requiresPrescription;
+    }
 
     const nextQty =
       args.currentQuantity !== undefined ? args.currentQuantity : existing.currentQuantity;
@@ -1165,5 +1177,44 @@ export const runProactiveInventorySync = internalMutation({
       totalDeductions,
       totalAlerted,
     };
+  },
+});
+
+export const getItemForRecompra = query({
+  args: { itemId: v.id("inventoryItems") },
+  handler: async (ctx, args) => {
+    const item = await ctx.db.get(args.itemId);
+    if (!item) return null;
+    return {
+      _id: item._id,
+      petId: item.petId,
+      name: item.name,
+      purchaseUrl: item.purchaseUrl,
+      requiresPrescription: Boolean(item.requiresPrescription),
+    };
+  },
+});
+
+export const recordAffiliateClick = mutation({
+  args: {
+    inventoryItemId: v.id("inventoryItems"),
+    petId: v.id("pets"),
+    userId: v.optional(v.id("users")),
+    channel: v.string(),
+    targetHost: v.string(),
+    affiliateTagApplied: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    const { dateStr } = getSaoPauloDateAndTime();
+    return await ctx.db.insert("affiliateClicks", {
+      inventoryItemId: args.inventoryItemId,
+      petId: args.petId,
+      userId: args.userId,
+      channel: args.channel === "whatsapp" ? "whatsapp" : "web",
+      targetHost: args.targetHost,
+      affiliateTagApplied: args.affiliateTagApplied,
+      clickedAt: Date.now(),
+      clickedDateBrt: dateStr,
+    });
   },
 });

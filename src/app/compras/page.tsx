@@ -507,24 +507,69 @@ export default function ComprasPage() {
                         </div>
                       </label>
 
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => togglePurchased(item)}
-                        className="min-h-[40px] px-3 py-1.5 bg-white hover:bg-brand-50 border border-stone-300 text-brand-800 text-xs font-bold rounded-lg transition cursor-pointer disabled:opacity-60 shrink-0 inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
-                      >
-                        {isBusy ? (
-                          <>
-                            <Loader2
-                              aria-hidden="true"
-                              className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none"
-                            />
-                            <span>Atualizando...</span>
-                          </>
-                        ) : (
-                          <span>Marcar Comprado</span>
-                        )}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {permissions.canViewFinancials &&
+                          (() => {
+                            const rawLinkedId =
+                              (item.inventoryItem as any)?.id ||
+                              (item as any).inventoryItemId;
+                            const linkedInv = rawLinkedId
+                              ? inventoryItems.find(
+                                  (inv: any) =>
+                                    String(inv.id || inv._id) ===
+                                    String(rawLinkedId)
+                                )
+                              : null;
+                            const url = (linkedInv as any)?.purchaseUrl;
+                            const reqRx = Boolean(
+                              (linkedInv as any)?.requiresPrescription
+                            );
+                            if (!url && !reqRx) return null;
+                            const targetId = String(
+                              (linkedInv as any)?.id ||
+                                (linkedInv as any)?._id ||
+                                rawLinkedId
+                            );
+                            return (
+                              <>
+                                {reqRx && (
+                                  <span className="text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-300 px-2.5 py-1 rounded-lg">
+                                    Exige receita
+                                  </span>
+                                )}
+                                {url && (
+                                  <a
+                                    href={`/api/recompra/${encodeURIComponent(targetId)}?channel=web`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[40px] px-3 py-1.5 bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold rounded-lg transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700 focus-visible:ring-offset-2"
+                                  >
+                                    {reqRx ? "Abrir farmácia" : "Recomprar"}
+                                  </a>
+                                )}
+                              </>
+                            );
+                          })()}
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => togglePurchased(item)}
+                          className="min-h-[40px] px-3 py-1.5 bg-white hover:bg-brand-50 border border-stone-300 text-brand-800 text-xs font-bold rounded-lg transition cursor-pointer disabled:opacity-60 shrink-0 inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-700"
+                        >
+                          {isBusy ? (
+                            <>
+                              <Loader2
+                                aria-hidden="true"
+                                className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none"
+                              />
+                              <span>Atualizando...</span>
+                            </>
+                          ) : (
+                            <span>Marcar Comprado</span>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   );
                 })

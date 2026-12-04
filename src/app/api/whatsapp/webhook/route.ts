@@ -187,15 +187,50 @@ export async function POST(request: Request) {
               const incomingPhoneId =
                 value?.metadata?.phone_number_id || process.env.WHATSAPP_PHONE_NUMBER_ID;
 
-              // Executar o motor conversacional do PetRec
-              const botResult = await processWhatsAppMessage({
-                fromPhone: from,
-                messageText: text,
-                mediaType,
-                mediaBase64,
-                mediaMimeType,
-                metaPhoneNumberId: incomingPhoneId,
-              });
+              // Cota mensal rígida do piloto (60 textos / 15 áudios ou fotos por mês BRT) antes de acionar o Gemini
+              let quotaBlockedReply: string | null = null;
+              try {
+                const userCtx = await convex.query(api.whatsapp.getContextByPhone, {
+                  phone: from,
+                });
+                if (userCtx?.user?._id) {
+                  const quotaRes = await convex.mutation(api.pilot.consumeWhatsAppQuota, {
+                    userId: userCtx.user._id,
+                    kind: mediaType ? "media" : "text",
+                  });
+                  if (!quotaRes.allowed) {
+                    const kindLabel = mediaType
+                      ? `áudios/fotos (${quotaRes.mediaLimit}/mês)`
+                      : `mensagens de texto (${quotaRes.textLimit}/mês)`;
+                    quotaBlockedReply =
+                      `Você atingiu o limite mensal do piloto para ${kindLabel} no WhatsApp. ` +
+                      `Seu painel web continua liberado normalmente para acompanhar rotina, estoque e compras até a renovação no 1º dia do mês.`;
+                  }
+                }
+              } catch (quotaErr) {
+                console.warn("[WhatsApp Webhook] Aviso ao verificar cota mensal:", quotaErr);
+              }
+
+              // Executar o motor conversacional do PetRec somente se dentro da cota
+              const botResult = quotaBlockedReply
+                  ? {
+                    replyText: quotaBlockedReply,
+                    telemetry: {
+                      aiEngine: "quota_limit" as any,
+                      aiModel: undefined,
+                      toolsCalled: [] as string[],
+                      aiLatencyMs: 0,
+                      aiError: undefined,
+                    },
+                  }
+                : await processWhatsAppMessage({
+                    fromPhone: from,
+                    messageText: text,
+                    mediaType,
+                    mediaBase64,
+                    mediaMimeType,
+                    metaPhoneNumberId: incomingPhoneId,
+                  });
 
               console.log(
                 `[WhatsApp Outbound] Resposta para +${from}: "${botResult.replyText.substring(0, 60)}..."`

@@ -3,6 +3,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
 import { calculateStockForecast } from "@/lib/stockCalculation";
 import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import { validatePurchaseUrl } from "@/lib/affiliateLinks";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -72,6 +73,8 @@ export async function POST(request: Request) {
       currentQuantity,
       dailyConsumption,
       purchaseLeadTimeDays,
+      purchaseUrl,
+      requiresPrescription,
     } = body;
 
     // Se for registrar exceção de alimentação (ex: jejum, não comeu, sobrou no pote)
@@ -128,6 +131,14 @@ export async function POST(request: Request) {
         );
       }
 
+      const urlCheck = validatePurchaseUrl(purchaseUrl);
+      if (!urlCheck.valid) {
+        return NextResponse.json(
+          { error: urlCheck.error || "Link de recompra inválido." },
+          { status: 400 }
+        );
+      }
+
       const newItemId = await convex.mutation(api.inventory.createItem, {
         petId: petId as any,
         name: name.trim(),
@@ -137,6 +148,9 @@ export async function POST(request: Request) {
         dailyConsumption: Number(dailyConsumption || 0),
         purchaseLeadTimeDays: Number(purchaseLeadTimeDays || 7),
         notes: notes || undefined,
+        purchaseUrl: urlCheck.normalized,
+        requiresPrescription:
+          requiresPrescription !== undefined ? Boolean(requiresPrescription) : undefined,
         userId: userId ? (userId as any) : undefined,
       });
 
@@ -230,6 +244,8 @@ export async function PUT(request: Request) {
       currentQuantity,
       unit,
       notes,
+      purchaseUrl,
+      requiresPrescription,
       userId,
     } = body;
 
@@ -238,6 +254,18 @@ export async function PUT(request: Request) {
         { error: "ID do item de estoque é obrigatório." },
         { status: 400 }
       );
+    }
+
+    let validatedPurchaseUrl: string | null | undefined = undefined;
+    if (purchaseUrl !== undefined) {
+      const urlCheck = validatePurchaseUrl(purchaseUrl);
+      if (!urlCheck.valid) {
+        return NextResponse.json(
+          { error: urlCheck.error || "Link de recompra inválido." },
+          { status: 400 }
+        );
+      }
+      validatedPurchaseUrl = urlCheck.normalized ?? null;
     }
 
     let updated;
@@ -256,6 +284,9 @@ export async function PUT(request: Request) {
           currentQuantity !== undefined ? Number(currentQuantity) : undefined,
         unit: unit || undefined,
         notes: notes !== undefined ? String(notes).trim() : undefined,
+        purchaseUrl: validatedPurchaseUrl,
+        requiresPrescription:
+          requiresPrescription !== undefined ? Boolean(requiresPrescription) : undefined,
         userId: userId ? (userId as any) : undefined,
       });
     } catch (mutationErr: any) {
@@ -275,6 +306,9 @@ export async function PUT(request: Request) {
             currentQuantity !== undefined ? Number(currentQuantity) : undefined,
           unit: unit || undefined,
           notes: notes !== undefined ? String(notes).trim() : undefined,
+          purchaseUrl: validatedPurchaseUrl,
+          requiresPrescription:
+            requiresPrescription !== undefined ? Boolean(requiresPrescription) : undefined,
           userId: undefined,
         });
       } else {

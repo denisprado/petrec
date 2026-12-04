@@ -124,6 +124,8 @@ export default defineSchema({
     estimatedEndDate: v.optional(v.string()),
     status: v.string(), // "OK", "ATENÇÃO", "COMPRAR AGORA", "SEM ESTOQUE", "ESTOQUE INSUFICIENTE"
     notes: v.optional(v.string()),
+    purchaseUrl: v.optional(v.string()),
+    requiresPrescription: v.optional(v.boolean()),
     lastRoutineSyncDate: v.optional(v.string()),
     lastLowStockAlertDate: v.optional(v.string()),
     lastLowStockAlertStatus: v.optional(v.string()),
@@ -267,4 +269,28 @@ export default defineSchema({
     toolsCalled: v.optional(v.array(v.string())),
     timestamp: v.number(),
   }).index("by_user_timestamp", ["userId", "timestamp"]),
+
+  affiliateClicks: defineTable({
+    inventoryItemId: v.id("inventoryItems"),
+    petId: v.id("pets"),
+    userId: v.optional(v.id("users")),
+    channel: v.string(), // "web" | "whatsapp"
+    targetHost: v.string(),
+    affiliateTagApplied: v.boolean(),
+    clickedAt: v.number(),
+    clickedDateBrt: v.string(), // YYYY-MM-DD (America/Sao_Paulo)
+  })
+    .index("by_item", ["inventoryItemId"])
+    .index("by_date", ["clickedDateBrt"]),
+
+  whatsappMonthlyUsage: defineTable({
+    userId: v.id("users"),
+    monthKey: v.string(), // YYYY-MM (America/Sao_Paulo)
+    textCount: v.number(),
+    mediaCount: v.number(),
+    blockedCount: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user_month", ["userId", "monthKey"])
+    .index("by_month", ["monthKey"]),
 });
