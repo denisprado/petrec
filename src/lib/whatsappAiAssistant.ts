@@ -1236,7 +1236,10 @@ function findMatchingMedicationCandidates(
   return partial;
 }
 
-function parseAppointmentFromText(messageText: string): {
+function parseAppointmentFromText(
+  messageText: string,
+  petNames: string[] = []
+): {
   title: string;
   type: string;
   date: string;
@@ -1247,11 +1250,11 @@ function parseAppointmentFromText(messageText: string): {
 } | null {
   const clean = normalizeText(messageText);
   const hasScheduleVerb =
-    /\b(?:agend(?:a|e|ar)|marc(?:a|e|ar)|registr(?:a|e|ar)\s+(?:um[oa]?\s+)?(?:consulta|exame|retorno|banho|tosa|cirurgia|compromisso))\b/.test(
+    /\b(?:agend(?:a|e|ar)|marc(?:a|e|ar)|registr(?:a|e|ar)\s+(?:um[oa]?\s+)?(?:consulta|atendimento|avaliacao|procedimento|exame|retorno|banho|tosa|cirurgia|compromisso))\b/.test(
       clean
     );
   const hasApptEntity =
-    /\b(?:consulta|exame|retorno|banho|tosa|cirurgia|compromisso|checkup|veterinari[oa]|vacina)\b/.test(
+    /\b(?:consulta|atendimento|avaliacao|procedimento|sessao|fisioterapia|acupuntura|exame|retorno|banho|tosa|cirurgia|compromisso|checkup|veterinari[oa]|vacina|dr|dra|clinica|hospital|consultorio|gastro|cardio|dermato|ortoped\w*|oftalmo\w*|neuro\w*|onco\w*|endocrino\w*)\b/.test(
       clean
     );
 
@@ -1264,12 +1267,17 @@ function parseAppointmentFromText(messageText: string): {
   else if (/\bcirurgia\b/.test(clean)) type = "cirurgia";
   else if (/\bvacina\b/.test(clean)) type = "vacinacao";
 
-  const today = new Date();
-  let date = format(today, "yyyy-MM-dd");
-  if (/\bamanha\b/.test(clean)) {
-    date = format(addDays(today, 1), "yyyy-MM-dd");
-  } else if (/\bdepois\s+de\s+amanha\b/.test(clean)) {
-    date = format(addDays(today, 2), "yyyy-MM-dd");
+  const nowBrtMs = Date.now() - 3 * 60 * 60 * 1000;
+  const todayBrtStr = new Date(nowBrtMs).toISOString().slice(0, 10);
+  const todayBrtYear = parseInt(todayBrtStr.slice(0, 4), 10);
+  const todayBrtMonth = parseInt(todayBrtStr.slice(5, 7), 10);
+  const todayBrtDay = parseInt(todayBrtStr.slice(8, 10), 10);
+
+  let date = todayBrtStr;
+  if (/\bdepois\s+de\s+amanha\b/.test(clean)) {
+    date = new Date(nowBrtMs + 2 * 86_400_000).toISOString().slice(0, 10);
+  } else if (/\bamanha\b/.test(clean)) {
+    date = new Date(nowBrtMs + 86_400_000).toISOString().slice(0, 10);
   } else {
     const parsedIso = parseBrOrIsoDateToIso(messageText);
     if (parsedIso) {
@@ -1277,14 +1285,19 @@ function parseAppointmentFromText(messageText: string): {
     } else {
       const dmOnly = messageText.match(/\b(?:dia\s+)?(\d{1,2})\/(\d{1,2})\b/);
       if (dmOnly) {
-        date = `${today.getFullYear()}-${dmOnly[2].padStart(2, "0")}-${dmOnly[1].padStart(2, "0")}`;
+        const ddNum = parseInt(dmOnly[1], 10);
+        const mmNum = parseInt(dmOnly[2], 10);
+        const todayMidnightUtc = Date.UTC(todayBrtYear, todayBrtMonth - 1, todayBrtDay);
+        const candidateUtc = Date.UTC(todayBrtYear, mmNum - 1, ddNum);
+        const year = candidateUtc < todayMidnightUtc - 86_400_000 ? todayBrtYear + 1 : todayBrtYear;
+        date = `${year}-${String(mmNum).padStart(2, "0")}-${String(ddNum).padStart(2, "0")}`;
       }
     }
   }
 
   let time = "09:00";
   const withoutDates = messageText.replace(/\b\d{1,4}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g, " ");
-  const timeMatch = withoutDates.match(/(?:[àa]s?\s*|\b)(\d{1,2})\s*(?:h\s*(\d{2})?|:(\d{2}))/i);
+  const timeMatch = withoutDates.match(/(?:[àa]s?\s*|\b)(\d{1,2})\s*(?:h\s*(\d{2})?|:(\d{2}))\s*h?/i);
   if (timeMatch) {
     const h = Math.min(23, parseInt(timeMatch[1], 10)).toString().padStart(2, "0");
     const m = (timeMatch[2] || timeMatch[3] || "00").padStart(2, "0");
@@ -1292,20 +1305,54 @@ function parseAppointmentFromText(messageText: string): {
   }
 
   const vetMatch = messageText.match(
-    /\b(?:com\s+(?:o|a)\s+)?(?:dr\.?|dra\.?|vet\.?|veterin[aá]ri[oa])\s+([A-Za-zÀ-ú\s]{2,25}?)(?=\s*(?:na\b|no\b|em\b|dia\b|,|\.|$))/i
-  );
-  const locationMatch = messageText.match(
-    /\b(?:na|no|em)\s+((?:cl[ií]nica|hospital|pet\s*shop|consult[oó]rio)\s+[A-Za-zÀ-ú0-9\s.&'-]{2,30}|[A-ZÀ-Ú][A-Za-zÀ-ú0-9\s.&'-]{2,25})(?=\s*(?:com\b|dia\b|[àa]s\b|,|\.|$))/i
+    /\b(?:com\s+(?:o\s+|a\s+)?)?((?:dr\.?|dra\.?|vet\.?|veterin[aá]ri[oa])\s+(?!(?:na|no|em|para|pro|pra|dia|[àa]s|hoje|amanh[ãa]|segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo)\b)[A-Za-zÀ-ú]{2,20}(?:\s+(?!(?:na|no|em|para|pro|pra|dia|[àa]s|hoje|amanh[ãa]|segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo)\b)[A-Za-zÀ-ú]{2,20}){0,2})/i
   );
 
+  const locFacilityMatch = messageText.match(
+    /\b(?:na|no|em)\s+((?:cl[ií]nica|hospital|pet\s*shop|consult[oó]rio|centro\s+veterin[aá]rio)(?:\s+(?!(?:com|para|pro|pra|dia|[àa]s|hoje|amanh[ãa]|segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo)\b)[A-Za-zÀ-ú0-9.&'-]+){1,4})/i
+  );
+  const locProperMatch = !locFacilityMatch
+    ? messageText.match(
+        /\b(?:na|no|em)\s+(?!(?:Dia|Hoje|Amanh[ãa]|Segunda|Ter[çc]a|Quarta|Quinta|Sexta|S[áa]bado|Domingo)\b)([A-ZÀ-Ú][A-Za-zÀ-ú0-9.&'-]{1,25}(?:\s+(?!(?:com|para|pro|pra|dia|[àa]s|hoje|amanh[ãa]|segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo)\b)[A-ZÀ-Ú][A-Za-zÀ-ú0-9.&'-]+){0,2})/
+      )
+    : null;
+  const locationMatch = locFacilityMatch || locProperMatch;
+
   let title = messageText
-    .replace(/^(?:agend(?:a|e|ar)|marc(?:a|e|ar)|registr(?:a|e|ar))\s+(?:um[oa]?\s+)?/i, "")
-    .replace(/\b(?:para\s+o|para\s+a|pro|pra)\s+[A-Za-zÀ-ú0-9\s-]+$/i, "")
-    .replace(/\b(?:hoje|amanh[ãa]|depois\s+de\s+amanh[ãa]|(?:no\s+)?dia\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{4}-\d{2}-\d{2})\b/gi, " ")
-    .replace(/\b(?:[àa]s?\s*\d{1,2}\s*(?:h\s*\d{0,2}|:\d{2}))\b/gi, " ")
-    .replace(/\bcom\s+(?:o|a)?\s*(?:dr\.?|dra\.?|vet\.?|veterin[aá]ri[oa])\s+[A-Za-zÀ-ú\s]{2,25}/gi, " ")
+    .replace(/^(?:agend(?:a|e|ar)|marc(?:a|e|ar)|registr(?:a|e|ar))\s+(?:um[oa]?\s+)?/i, "");
+
+  const nameTokens = Array.from(
+    new Set(
+      petNames
+        .flatMap((n) => {
+          const t = String(n || "").trim();
+          const first = t.split(/\s+/)[0] || "";
+          return [t, first];
+        })
+        .filter((t) => t.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+
+  if (nameTokens.length > 0) {
+    const petPattern = nameTokens.map(escapeRegex).join("|");
+    title = title
+      .replace(new RegExp(`\\b(?:para\\s+o|para\\s+a|para|pro|pra|do|da|de)\\s+(?:${petPattern})\\b`, "gi"), " ")
+      .replace(new RegExp(`^(?:o|a)?\\s*(?:${petPattern})\\b`, "i"), " ");
+  }
+
+  if (vetMatch?.[0]) {
+    title = title.replace(new RegExp(escapeRegex(vetMatch[0]), "gi"), " ");
+  }
+  if (locationMatch?.[0]) {
+    title = title.replace(new RegExp(escapeRegex(locationMatch[0]), "gi"), " ");
+  }
+
+  title = title
+    .replace(/\b(?:para\s+(?:o\s+)?)?(?:hoje|amanh[ãa]|depois\s+de\s+amanh[ãa]|(?:no\s+)?dia\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{4}-\d{2}-\d{2})\b/gi, " ")
+    .replace(/\b(?:(?:na|no|em|para)\s+)?(?:segunda|ter[çc]a|quarta|quinta|sexta)(?:-feira)?\b|\b(?:(?:no|em|para)\s+)?(?:s[áa]bado|domingo)\b/gi, " ")
+    .replace(/(?:^|\s)(?:[àa]s?\s+)?\d{1,2}\s*(?:h\s*\d{0,2}|:\d{2})\s*h?(?=\s|$|[,.])/gi, " ")
     .replace(/\s{2,}/g, " ")
-    .replace(/^[,:.\s-]+|[,:.\s-]+$/g, "")
+    .replace(/^(?:[,:.\s-]+|(?:para|na|no|em|com)\s+)+|[,:.\s-]+$/gi, "")
     .trim();
 
   if (!title || title.length < 3) {
@@ -3884,13 +3931,17 @@ async function interpretSingleClauseNlu(
   }
 
   // 0f. Gestão do Prontuário / Saúde: Compromissos (Agendar / Listar) & Prescrições & Edição/Exclusão
-  const newAppt = parseAppointmentFromText(messageText);
+  const snapshotPetNames = [
+    snapshot.pet?.name,
+    ...(snapshot.allPets || []).map((p: any) => p?.name),
+  ].filter((n): n is string => Boolean(n && typeof n === "string"));
+  const newAppt = parseAppointmentFromText(messageText, snapshotPetNames);
   if (newAppt) {
     return callNluTool(convex, "record_appointment", newAppt, snapshot, userId);
   }
 
   if (
-    (/\b(?:consultas?|compromissos?|exames?|agenda)\b/.test(clean) &&
+    (/\b(?:consultas?|atendimentos?|compromissos?|exames?|agenda)\b/.test(clean) &&
       /\b(?:proxim[ao]s?|agenda|quais|ver|listar|tem|marcadas?)\b/.test(clean) &&
       !clean.includes("remedio")) ||
     clean === "agenda" ||
@@ -3926,7 +3977,7 @@ async function interpretSingleClauseNlu(
     /\b(?:exclu(?:i|a|ir)|apag(?:a|ue|ar)|delet(?:a|e|ar)|remov(?:a|e|er)|cancel(?:a|e|ar)|edit(?:a|e|ar)|alter(?:a|e|ar)|corrig(?:e|ir)|mud(?:a|e|ar))\b/.test(
       clean
     ) &&
-    /\b(?:nota|anotacao|prontuario|pesagem|peso|vacina|consulta|exame|compromisso|retorno|banho)\b/.test(
+    /\b(?:nota|anotacao|prontuario|pesagem|peso|vacina|consulta|atendimento|exame|compromisso|retorno|banho)\b/.test(
       clean
     );
 
@@ -3936,7 +3987,7 @@ async function interpretSingleClauseNlu(
     let recordType: "clinical_note" | "weight" | "vaccine" | "appointment" = "clinical_note";
     if (/\b(?:peso|pesagem)\b/.test(clean)) recordType = "weight";
     else if (/\bvacina\b/.test(clean)) recordType = "vaccine";
-    else if (/\b(?:consulta|exame|compromisso|retorno|banho)\b/.test(clean)) recordType = "appointment";
+    else if (/\b(?:consulta|atendimento|exame|compromisso|retorno|banho)\b/.test(clean)) recordType = "appointment";
 
     const paraSplit = messageText.match(/\b(?:para|por)\s*[:,-]?\s+([\s\S]+)$/i);
     const newVal = paraSplit?.[1]?.trim();
