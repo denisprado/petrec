@@ -10,11 +10,12 @@ crons.interval(
   internal.medications.runProactiveRoutineSync
 );
 
-// Sincroniza consumo diário contínuo (ração) e marca alertas às 09:00 America/Sao_Paulo (12:00 UTC)
-crons.daily(
-  "sync-proactive-inventory-brt",
-  { hourUTC: 12, minuteUTC: 0 },
-  internal.inventory.runProactiveInventorySync
+// Sincroniza consumo diário contínuo (ração) e dispara alertas/lembretes às 09:00 America/Sao_Paulo (12:00 UTC)
+crons.cron(
+  "sync-proactive-inventory-and-reminders-brt",
+  "0 12 * * *",
+  internal.reminders.runDailyProactiveAlerts,
+  {}
 );
 
 export default crons;

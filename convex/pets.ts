@@ -391,3 +391,14 @@ export const remove = mutation({
     await ctx.db.delete(args.petId);
   },
 });
+
+export const listAllForCron = query({
+  args: {},
+  handler: async (ctx) => {
+    const allPets = await ctx.db.query("pets").collect();
+    return allPets.map((p) => ({
+      _id: p._id,
+      routineMode: p.routineMode || "manual",
+    }));
+  },
+});

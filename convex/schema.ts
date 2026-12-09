@@ -188,6 +188,8 @@ export default defineSchema({
     crmv: v.optional(v.string()),
     batch: v.optional(v.string()),
     notes: v.optional(v.string()),
+    lastReminderDate: v.optional(v.string()),
+    lastReminderMilestone: v.optional(v.string()),
   }).index("by_pet", ["petId"]),
 
   appointments: defineTable({
@@ -199,6 +201,8 @@ export default defineSchema({
     veterinarian: v.optional(v.string()),
     location: v.optional(v.string()),
     notes: v.optional(v.string()),
+    lastReminderDate: v.optional(v.string()),
+    lastReminderMilestone: v.optional(v.string()),
   }).index("by_pet", ["petId"]),
 
   healthEvents: defineTable({

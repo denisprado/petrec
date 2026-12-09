@@ -282,6 +282,21 @@ export interface LowStockAlertItem {
   dailyConsumption: number;
   daysRemaining: number | null;
   status: string;
+  purchaseUrl?: string;
+  requiresPrescription?: boolean;
+}
+
+const BRT_OFFSET_MS = 3 * 60 * 60 * 1000;
+let loggedMissingReminderTemplateWarn = false;
+
+function getBrtTodayDateStr(): string {
+  return new Date(Date.now() - BRT_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function formatBrDate(yyyyMmDd: string): string {
+  const match = String(yyyyMmDd || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return yyyyMmDd;
+  return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
 export async function checkAndSendLowStockAlerts(params: {
@@ -300,7 +315,7 @@ export async function checkAndSendLowStockAlerts(params: {
     }
 
     const client = params.convex || getDefaultConvexClient();
-    const res = await client.mutation(api.inventory.checkAndMarkLowStockAlerts, {
+    const res = await client.mutation(api.inventory.getPendingLowStockAlerts, {
       petId: params.petId as any,
     });
 
@@ -346,68 +361,94 @@ export async function checkAndSendLowStockAlerts(params: {
           "[WhatsAppNotifier] WHATSAPP_STOCK_ALERT_TEMPLATE_NAME não configurado; envio proativo via template Utility abortado (RN-07)."
         );
       } else {
-        const primaryItem = alertedItems[0];
-        let itemMeta: {
-          purchaseUrl?: string;
-          requiresPrescription: boolean;
-        } | null = null;
-        try {
-          itemMeta = await client.query(api.inventory.getItemForRecompra, {
-            itemId: primaryItem.id as any,
-          });
-        } catch {
-          itemMeta = null;
+        const sentItemsToMark: Array<{ itemId: any; status: string }> = [];
+
+        for (const item of alertedItems) {
+          let purchaseUrl = item.purchaseUrl;
+          let requiresPrescription = item.requiresPrescription;
+
+          if (purchaseUrl === undefined && requiresPrescription === undefined) {
+            try {
+              const itemMeta = await client.query(api.inventory.getItemForRecompra, {
+                itemId: item.id as any,
+              });
+              if (itemMeta) {
+                purchaseUrl = itemMeta.purchaseUrl;
+                requiresPrescription = itemMeta.requiresPrescription;
+              }
+            } catch {
+              // Mantém valores do item
+            }
+          }
+
+          const durationSummary =
+            item.currentQuantity <= 0
+              ? "esgotado"
+              : item.daysRemaining !== null && item.daysRemaining !== undefined
+              ? `restam ~${Math.round(item.daysRemaining)} dia(s)`
+              : "saldo baixo";
+
+          const sendResults = await Promise.all(
+            recipients.map((recipient: any) => {
+              const role = recipient.role || "owner";
+              const canViewFinancials = role === "owner" || role === "co_owner";
+              let actionParam = "Acesse o painel PetRec para registrar sua reposição.";
+
+              if (canViewFinancials) {
+                const hasRecompraLink = Boolean(purchaseUrl || item.name?.trim());
+                const recompraUrl = hasRecompraLink
+                  ? buildAbsoluteRecompraUrl(
+                      item.id,
+                      "whatsapp",
+                      recipient.userId ? String(recipient.userId) : undefined
+                    )
+                  : null;
+
+                if (requiresPrescription) {
+                  actionParam = recompraUrl
+                    ? `Item com receita: solicite renovação ao veterinário. Link para recompra: ${recompraUrl}`
+                    : "Item com receita: solicite a renovação da receita ao veterinário com antecedência.";
+                } else if (recompraUrl) {
+                  actionParam = recompraUrl;
+                }
+              }
+
+              return sendMetaWhatsAppTemplateMessage({
+                to: recipient.phone,
+                templateName,
+                languageCode: templateLang,
+                bodyParameters: [
+                  petName,
+                  item.name,
+                  `${item.status} (${durationSummary})`,
+                  actionParam,
+                ],
+                apiToken,
+                phoneId,
+              });
+            })
+          );
+
+          if (sendResults.some((r) => r.success)) {
+            sentItemsToMark.push({
+              itemId: item.id as any,
+              status: item.status,
+            });
+          }
         }
 
-        const durationSummary =
-          primaryItem.currentQuantity <= 0
-            ? "esgotado"
-            : primaryItem.daysRemaining !== null && primaryItem.daysRemaining !== undefined
-            ? `restam ~${Math.round(primaryItem.daysRemaining)} dia(s)`
-            : "saldo baixo";
-
-        await Promise.allSettled(
-          recipients.map((recipient: any) => {
-            const role = recipient.role || "owner";
-            const canViewFinancials = role === "owner" || role === "co_owner";
-            let actionParam = "Acesse o painel PetRec para registrar sua reposição.";
-
-            if (canViewFinancials) {
-              const hasRecompraLink = Boolean(
-                itemMeta?.purchaseUrl || primaryItem.name?.trim()
-              );
-              const recompraUrl = hasRecompraLink
-                ? buildAbsoluteRecompraUrl(
-                    primaryItem.id,
-                    "whatsapp",
-                    recipient.userId ? String(recipient.userId) : undefined
-                  )
-                : null;
-
-              if (itemMeta?.requiresPrescription) {
-                actionParam = recompraUrl
-                  ? `Item com receita: solicite renovação ao veterinário. Link para recompra: ${recompraUrl}`
-                  : "Item com receita: solicite a renovação da receita ao veterinário com antecedência.";
-              } else if (recompraUrl) {
-                actionParam = recompraUrl;
-              }
-            }
-
-            return sendMetaWhatsAppTemplateMessage({
-              to: recipient.phone,
-              templateName,
-              languageCode: templateLang,
-              bodyParameters: [
-                petName,
-                primaryItem.name,
-                `${primaryItem.status} (${durationSummary})`,
-                actionParam,
-              ],
-              apiToken,
-              phoneId,
+        if (sentItemsToMark.length > 0) {
+          try {
+            await client.mutation(api.inventory.markLowStockAlertsSent, {
+              items: sentItemsToMark,
             });
-          })
-        );
+          } catch (markErr) {
+            console.warn(
+              "[WhatsAppNotifier] Falha ao marcar alertas de estoque enviados:",
+              markErr
+            );
+          }
+        }
       }
     }
 
@@ -420,5 +461,218 @@ export async function checkAndSendLowStockAlerts(params: {
   } catch (err) {
     console.warn("[WhatsAppNotifier] Aviso ao checar alerta de estoque baixo:", err);
     return { alertedCount: 0, alertedItems: [], alertText: "", recipients: [] };
+  }
+}
+
+export async function checkAndSendHealthReminders(params: {
+  convex?: ConvexHttpClient;
+  petId: string;
+  phoneIdOverride?: string;
+}): Promise<{
+  appointmentsSent: number;
+  vaccinationsSent: number;
+}> {
+  try {
+    if (!params.petId) {
+      return { appointmentsSent: 0, vaccinationsSent: 0 };
+    }
+
+    const client = params.convex || getDefaultConvexClient();
+    const todayDateStr = getBrtTodayDateStr();
+
+    const pending = await client.query(api.health.getPendingHealthReminders, {
+      petId: params.petId as any,
+      todayDateStr,
+    });
+
+    const pendingAppointments = pending?.appointments || [];
+    const pendingVaccinations = pending?.vaccinations || [];
+
+    if (pendingAppointments.length === 0 && pendingVaccinations.length === 0) {
+      return { appointmentsSent: 0, vaccinationsSent: 0 };
+    }
+
+    const apiToken =
+      process.env.WHATSAPP_API_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneId =
+      params.phoneIdOverride || process.env.WHATSAPP_PHONE_NUMBER_ID;
+
+    if (!apiToken || !phoneId) {
+      return { appointmentsSent: 0, vaccinationsSent: 0 };
+    }
+
+    const reminderTemplateName = (
+      process.env.WHATSAPP_REMINDER_TEMPLATE_NAME || ""
+    ).trim();
+    const reminderTemplateLang = (
+      process.env.WHATSAPP_REMINDER_TEMPLATE_LANG ||
+      process.env.WHATSAPP_STOCK_ALERT_TEMPLATE_LANG ||
+      "pt_BR"
+    ).trim();
+
+    if (!reminderTemplateName && !loggedMissingReminderTemplateWarn) {
+      loggedMissingReminderTemplateWarn = true;
+      console.warn(
+        "[WhatsAppNotifier] WHATSAPP_REMINDER_TEMPLATE_NAME não configurado; tentando envio de lembretes via texto livre (sujeito à janela de 24h da Meta)."
+      );
+    }
+
+    const sentAppointments: Array<{ id: any; milestone: string }> = [];
+    const sentVaccinations: Array<{ id: any; milestone: string }> = [];
+
+    if (pendingAppointments.length > 0) {
+      const apptRecipientsData = await client.query(
+        api.whatsapp.getPetNotificationRecipients,
+        {
+          petId: params.petId as any,
+          category: "appointments",
+        }
+      );
+      const petName = apptRecipientsData?.petName || "Pet";
+      const apptRecipients = apptRecipientsData?.recipients || [];
+
+      if (apptRecipients.length > 0) {
+        for (const appt of pendingAppointments) {
+          const dateBr = formatBrDate(appt.date);
+          const timeStr = appt.time || "10:00";
+          const whenLabel =
+            appt.milestone === "0d"
+              ? `hoje (${dateBr}) às ${timeStr}`
+              : `amanhã (${dateBr}) às ${timeStr}`;
+
+          const detailParts = [
+            appt.location ? `Local: ${appt.location}` : null,
+            appt.veterinarian ? `Profissional: ${appt.veterinarian}` : null,
+          ].filter(Boolean);
+          const detailLabel =
+            detailParts.length > 0
+              ? detailParts.join(" · ")
+              : "Confira os detalhes no painel PetRec.";
+
+          const fallbackText =
+            `📅 *Lembrete de Compromisso — ${petName}*\n\n` +
+            `• *${appt.title}*\n` +
+            `⏰ Quando: *${whenLabel}*\n` +
+            `📍 ${detailLabel}`;
+
+          const results = await Promise.all(
+            apptRecipients.map((recipient) =>
+              reminderTemplateName
+                ? sendMetaWhatsAppTemplateMessage({
+                    to: recipient.phone,
+                    templateName: reminderTemplateName,
+                    languageCode: reminderTemplateLang,
+                    bodyParameters: [petName, appt.title, whenLabel, detailLabel],
+                    apiToken,
+                    phoneId,
+                  })
+                : sendMetaWhatsAppMessage({
+                    to: recipient.phone,
+                    text: fallbackText,
+                    apiToken,
+                    phoneId,
+                  })
+            )
+          );
+
+          if (results.some((r) => r.success)) {
+            sentAppointments.push({
+              id: appt.id as any,
+              milestone: appt.milestone,
+            });
+          }
+        }
+      }
+    }
+
+    if (pendingVaccinations.length > 0) {
+      const vaccRecipientsData = await client.query(
+        api.whatsapp.getPetNotificationRecipients,
+        {
+          petId: params.petId as any,
+          category: "vaccinations",
+        }
+      );
+      const petName = vaccRecipientsData?.petName || "Pet";
+      const vaccRecipients = vaccRecipientsData?.recipients || [];
+
+      if (vaccRecipients.length > 0) {
+        for (const vacc of pendingVaccinations) {
+          const dueBr = formatBrDate(vacc.nextDueDate);
+          let whenLabel = `hoje (${dueBr})`;
+          if (vacc.milestone === "7d") {
+            whenLabel = `em 7 dias (${dueBr})`;
+          } else if (vacc.milestone === "1d") {
+            whenLabel = `amanhã (${dueBr})`;
+          } else if (vacc.milestone === "overdue") {
+            whenLabel = `em atraso desde ${dueBr}`;
+          }
+
+          const detailLabel = vacc.veterinarian
+            ? `Veterinário: ${vacc.veterinarian}. Agende o reforço e registre a aplicação no PetRec.`
+            : "Agende o reforço e registre a aplicação no PetRec.";
+
+          const fallbackText =
+            `💉 *Lembrete de Vacina — ${petName}*\n\n` +
+            `• *Reforço da vacina ${vacc.name}*\n` +
+            `📅 Vencimento: *${whenLabel}*\n` +
+            `🩺 ${detailLabel}`;
+
+          const results = await Promise.all(
+            vaccRecipients.map((recipient) =>
+              reminderTemplateName
+                ? sendMetaWhatsAppTemplateMessage({
+                    to: recipient.phone,
+                    templateName: reminderTemplateName,
+                    languageCode: reminderTemplateLang,
+                    bodyParameters: [
+                      petName,
+                      `Reforço da vacina ${vacc.name}`,
+                      whenLabel,
+                      detailLabel,
+                    ],
+                    apiToken,
+                    phoneId,
+                  })
+                : sendMetaWhatsAppMessage({
+                    to: recipient.phone,
+                    text: fallbackText,
+                    apiToken,
+                    phoneId,
+                  })
+            )
+          );
+
+          if (results.some((r) => r.success)) {
+            sentVaccinations.push({
+              id: vacc.id as any,
+              milestone: vacc.milestone,
+            });
+          }
+        }
+      }
+    }
+
+    if (sentAppointments.length > 0 || sentVaccinations.length > 0) {
+      try {
+        await client.mutation(api.health.markHealthRemindersSent, {
+          appointments: sentAppointments,
+          vaccinations: sentVaccinations,
+        });
+      } catch (markErr) {
+        console.warn(
+          "[WhatsAppNotifier] Falha ao marcar lembretes de saúde enviados:",
+          markErr
+        );
+      }
+    }
+
+    return {
+      appointmentsSent: sentAppointments.length,
+      vaccinationsSent: sentVaccinations.length,
+    };
+  } catch (err) {
+    console.warn("[WhatsAppNotifier] Aviso ao checar lembretes de saúde:", err);
+    return { appointmentsSent: 0, vaccinationsSent: 0 };
   }
 }

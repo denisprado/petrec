@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
-import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import {
+  checkAndSendHealthReminders,
+  notifyPetMembersOnWhatsApp,
+} from "@/lib/whatsappNotifier";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -88,6 +91,13 @@ export async function POST(request: Request) {
         }`,
       });
 
+      await checkAndSendHealthReminders({
+        convex,
+        petId: String(petId),
+      }).catch((err) =>
+        console.warn("[Saude POST appointment] Erro ao checar lembretes:", err)
+      );
+
       return NextResponse.json({ success: true, appointmentId: apptId });
     }
 
@@ -111,6 +121,13 @@ export async function POST(request: Request) {
         category: "vaccinations",
         summary: `💉 *Vacina Registrada:* ${data.name} (aplicada em ${data.applicationDate})`,
       });
+
+      await checkAndSendHealthReminders({
+        convex,
+        petId: String(petId),
+      }).catch((err) =>
+        console.warn("[Saude POST vaccination] Erro ao checar lembretes:", err)
+      );
 
       return NextResponse.json({ success: true, vaccineId: vaccId });
     }
@@ -146,7 +163,7 @@ export async function PUT(request: Request) {
     }
 
     if (type === "vaccination") {
-      await convex.mutation(api.health.updateVaccine, {
+      const updated = await convex.mutation(api.health.updateVaccine, {
         vaccineId: id as any,
         userId: userId ? (userId as any) : undefined,
         name: String(data.name),
@@ -157,11 +174,19 @@ export async function PUT(request: Request) {
         batch: data.batch || undefined,
         notes: data.notes || undefined,
       });
+      if (updated?.petId) {
+        await checkAndSendHealthReminders({
+          convex,
+          petId: String(updated.petId),
+        }).catch((err) =>
+          console.warn("[Saude PUT vaccination] Erro ao checar lembretes:", err)
+        );
+      }
       return NextResponse.json({ success: true });
     }
 
     if (type === "appointment") {
-      await convex.mutation(api.health.updateAppointment, {
+      const updated = await convex.mutation(api.health.updateAppointment, {
         appointmentId: id as any,
         userId: userId ? (userId as any) : undefined,
         title: String(data.title),
@@ -172,6 +197,14 @@ export async function PUT(request: Request) {
         veterinarian: data.veterinarian || undefined,
         notes: data.notes || undefined,
       });
+      if (updated?.petId) {
+        await checkAndSendHealthReminders({
+          convex,
+          petId: String(updated.petId),
+        }).catch((err) =>
+          console.warn("[Saude PUT appointment] Erro ao checar lembretes:", err)
+        );
+      }
       return NextResponse.json({ success: true });
     }
 

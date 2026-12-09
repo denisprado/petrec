@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
 import { calculateStockForecast } from "@/lib/stockCalculation";
-import { notifyPetMembersOnWhatsApp } from "@/lib/whatsappNotifier";
+import {
+  checkAndSendLowStockAlerts,
+  notifyPetMembersOnWhatsApp,
+} from "@/lib/whatsappNotifier";
 import { validatePurchaseUrl } from "@/lib/affiliateLinks";
 
 const convex = new ConvexHttpClient(
@@ -164,6 +167,13 @@ export async function POST(request: Request) {
         )} ${unit.trim()})`,
       });
 
+      await checkAndSendLowStockAlerts({
+        convex,
+        petId: String(petId),
+      }).catch((err) =>
+        console.warn("[Inventory POST] Erro ao checar alerta de estoque:", err)
+      );
+
       return NextResponse.json({
         success: true,
         itemId: newItemId,
@@ -205,7 +215,15 @@ export async function POST(request: Request) {
           updatedItem.unit
         } | Saldo atual: *${updatedItem.currentQuantity} ${updatedItem.unit}*)`,
       });
+
+      await checkAndSendLowStockAlerts({
+        convex,
+        petId: String(updatedItem.petId),
+      }).catch((err) =>
+        console.warn("[Inventory POST tx] Erro ao checar alerta de estoque:", err)
+      );
     }
+
     const forecast = updatedItem
       ? calculateStockForecast({
           currentQuantity: updatedItem.currentQuantity,
@@ -314,6 +332,15 @@ export async function PUT(request: Request) {
       } else {
         throw mutationErr;
       }
+    }
+
+    if (updated?.petId) {
+      await checkAndSendLowStockAlerts({
+        convex,
+        petId: String(updated.petId),
+      }).catch((err) =>
+        console.warn("[Inventory PUT] Erro ao checar alerta de estoque:", err)
+      );
     }
 
     const forecast = updated

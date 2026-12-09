@@ -1045,7 +1045,8 @@ const LOW_STOCK_SEVERITY: Record<string, number> = {
 
 async function runCheckLowStockAlertsForPet(
   ctx: MutationCtx,
-  petId: Id<"pets">
+  petId: Id<"pets">,
+  options?: { markAsSent?: boolean }
 ) {
   const items = await ctx.db
     .query("inventoryItems")
@@ -1067,6 +1068,8 @@ async function runCheckLowStockAlertsForPet(
     dailyConsumption: number;
     daysRemaining: number | null;
     status: string;
+    purchaseUrl?: string;
+    requiresPrescription: boolean;
   }> = [];
   const allLowStockItems: typeof alertedItems = [];
 
@@ -1116,6 +1119,8 @@ async function runCheckLowStockAlertsForPet(
         dailyConsumption: item.dailyConsumption,
         daysRemaining: computed.daysRemaining,
         status: computed.status,
+        purchaseUrl: item.purchaseUrl,
+        requiresPrescription: Boolean(item.requiresPrescription),
       };
       allLowStockItems.push(itemInfo);
 
@@ -1126,8 +1131,10 @@ async function runCheckLowStockAlertsForPet(
       const currSeverity = LOW_STOCK_SEVERITY[computed.status] || 0;
 
       if (currSeverity > prevSeverity) {
-        patchData.lastLowStockAlertDate = todayDateStr;
-        patchData.lastLowStockAlertStatus = computed.status;
+        if (options?.markAsSent === true) {
+          patchData.lastLowStockAlertDate = todayDateStr;
+          patchData.lastLowStockAlertStatus = computed.status;
+        }
         alertedItems.push(itemInfo);
       }
     } else if (item.lastLowStockAlertStatus) {
@@ -1146,10 +1153,46 @@ async function runCheckLowStockAlertsForPet(
   };
 }
 
+export const getPendingLowStockAlerts = mutation({
+  args: { petId: v.id("pets") },
+  handler: async (ctx, args) => {
+    return await runCheckLowStockAlertsForPet(ctx, args.petId, {
+      markAsSent: false,
+    });
+  },
+});
+
+export const markLowStockAlertsSent = mutation({
+  args: {
+    items: v.array(
+      v.object({
+        itemId: v.id("inventoryItems"),
+        status: v.string(),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    const todayDateStr = getSaoPauloDateAndTime().dateStr;
+    let marked = 0;
+    for (const entry of args.items) {
+      const existing = await ctx.db.get(entry.itemId);
+      if (!existing) continue;
+      await ctx.db.patch(entry.itemId, {
+        lastLowStockAlertDate: todayDateStr,
+        lastLowStockAlertStatus: entry.status,
+      });
+      marked += 1;
+    }
+    return { marked, dateStr: todayDateStr };
+  },
+});
+
 export const checkAndMarkLowStockAlerts = mutation({
   args: { petId: v.id("pets") },
   handler: async (ctx, args) => {
-    return await runCheckLowStockAlertsForPet(ctx, args.petId);
+    return await runCheckLowStockAlertsForPet(ctx, args.petId, {
+      markAsSent: true,
+    });
   },
 });
 
@@ -1168,7 +1211,9 @@ export const runProactiveInventorySync = internalMutation({
       if (consRes?.deductionsCount) {
         totalDeductions += consRes.deductionsCount;
       }
-      const alertRes = await runCheckLowStockAlertsForPet(ctx, pet._id);
+      const alertRes = await runCheckLowStockAlertsForPet(ctx, pet._id, {
+        markAsSent: false,
+      });
       totalAlerted += alertRes.alertedItems.length;
     }
 

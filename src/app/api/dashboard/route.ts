@@ -4,7 +4,10 @@ import { api } from "../../../../convex/_generated/api";
 import { calculateStockForecast } from "@/lib/stockCalculation";
 import { parseSafeDate } from "@/lib/dateUtils";
 import { differenceInCalendarDays, startOfDay } from "date-fns";
-import { checkAndSendLowStockAlerts } from "@/lib/whatsappNotifier";
+import {
+  checkAndSendHealthReminders,
+  checkAndSendLowStockAlerts,
+} from "@/lib/whatsappNotifier";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -90,6 +93,10 @@ export async function GET(request: Request) {
         await convex.mutation(api.inventory.syncRoutineConsumption, { petId: activePetId });
       }
       await checkAndSendLowStockAlerts({
+        convex,
+        petId: String(activePetId),
+      });
+      await checkAndSendHealthReminders({
         convex,
         petId: String(activePetId),
       });
