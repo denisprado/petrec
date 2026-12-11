@@ -192,6 +192,16 @@ export async function notifyPetMembersOnWhatsApp(params: {
   }
 }
 
+function sanitizeTemplateParam(value: string, maxLen = 400): string {
+  const normalized = String(value || "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!normalized) return "-";
+  if (normalized.length <= maxLen) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
 export async function sendMetaWhatsAppTemplateMessage(params: {
   to: string;
   templateName: string;
@@ -224,7 +234,7 @@ export async function sendMetaWhatsAppTemplateMessage(params: {
               type: "body",
               parameters: params.bodyParameters.map((text) => ({
                 type: "text",
-                text,
+                text: sanitizeTemplateParam(text),
               })),
             },
           ],
@@ -299,6 +309,29 @@ function formatBrDate(yyyyMmDd: string): string {
   return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
+const LOW_STOCK_URGENCY_RANK: Record<string, number> = {
+  "SEM ESTOQUE": 4,
+  "ESTOQUE INSUFICIENTE": 3,
+  "COMPRAR AGORA": 2,
+  "ATENÇÃO": 1,
+};
+
+function getAppBaseUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_HOST_URL ||
+    "https://petrec.vercel.app"
+  ).replace(/\/+$/, "");
+}
+
+function formatShortItemDuration(item: LowStockAlertItem): string {
+  if (item.currentQuantity <= 0) return "esgotado";
+  if (item.daysRemaining !== null && item.daysRemaining !== undefined) {
+    return `~${Math.round(item.daysRemaining)}d`;
+  }
+  return "baixo";
+}
+
 export async function checkAndSendLowStockAlerts(params: {
   convex?: ConvexHttpClient;
   petId: string;
@@ -319,10 +352,26 @@ export async function checkAndSendLowStockAlerts(params: {
       petId: params.petId as any,
     });
 
-    const alertedItems = (res?.alertedItems || []) as LowStockAlertItem[];
-    if (alertedItems.length === 0) {
+    const rawAlertedItems = (res?.alertedItems || []) as LowStockAlertItem[];
+    if (rawAlertedItems.length === 0) {
       return { alertedCount: 0, alertedItems: [], alertText: "", recipients: [] };
     }
+
+    const alertedItems = [...rawAlertedItems].sort((a, b) => {
+      const rankDiff =
+        (LOW_STOCK_URGENCY_RANK[b.status] || 0) -
+        (LOW_STOCK_URGENCY_RANK[a.status] || 0);
+      if (rankDiff !== 0) return rankDiff;
+      const daysA =
+        a.daysRemaining !== null && a.daysRemaining !== undefined
+          ? a.daysRemaining
+          : Number.POSITIVE_INFINITY;
+      const daysB =
+        b.daysRemaining !== null && b.daysRemaining !== undefined
+          ? b.daysRemaining
+          : Number.POSITIVE_INFINITY;
+      return daysA - daysB;
+    });
 
     const recipientData = await client.query(api.whatsapp.getPetNotificationRecipients, {
       petId: params.petId as any,
@@ -331,19 +380,22 @@ export async function checkAndSendLowStockAlerts(params: {
     const petName = recipientData?.petName || "Pet";
     const recipients = recipientData?.recipients || [];
 
-    const itemLines = alertedItems.map((item) => {
+    const itemLines = alertedItems.slice(0, 6).map((item) => {
       const durationPart =
         item.currentQuantity <= 0
           ? "esgotado"
           : item.daysRemaining !== null && item.daysRemaining !== undefined
           ? `~${Math.round(item.daysRemaining)} dia(s) de duração`
           : "saldo baixo";
-      return `• *${item.name}*: restam *${item.currentQuantity} ${item.unit}* (${durationPart}) — Status: *${item.status}*`;
+      return `• *${item.name}*: restam *${item.currentQuantity} ${item.unit}* (${durationPart}) — *${item.status}*`;
     });
+    if (alertedItems.length > 6) {
+      itemLines.push(`• _...e mais ${alertedItems.length - 6} item(ns) no painel._`);
+    }
 
     const alertText =
       `⚠️ *Alerta de Estoque Acabando — ${petName}*\n\n` +
-      `Os seguintes itens precisam de atenção ou reposição:\n` +
+      `Resumo dos *${alertedItems.length}* item(ns) que precisam de atenção:\n` +
       `${itemLines.join("\n")}\n\n` +
       `🛒 _Os itens já foram adicionados automaticamente à Lista de Compras do PetRec!_\n` +
       `💡 _Quando repor, avise por aqui: "Comprei X de ${alertedItems[0].name}"._`;
@@ -361,50 +413,104 @@ export async function checkAndSendLowStockAlerts(params: {
           "[WhatsAppNotifier] WHATSAPP_STOCK_ALERT_TEMPLATE_NAME não configurado; envio proativo via template Utility abortado (RN-07)."
         );
       } else {
-        const sentItemsToMark: Array<{ itemId: any; status: string }> = [];
-
-        for (const item of alertedItems) {
-          let purchaseUrl = item.purchaseUrl;
-          let requiresPrescription = item.requiresPrescription;
-
-          if (purchaseUrl === undefined && requiresPrescription === undefined) {
+        const enrichedItems = await Promise.all(
+          alertedItems.map(async (item) => {
+            if (
+              item.purchaseUrl !== undefined ||
+              item.requiresPrescription !== undefined
+            ) {
+              return item;
+            }
             try {
               const itemMeta = await client.query(api.inventory.getItemForRecompra, {
                 itemId: item.id as any,
               });
               if (itemMeta) {
-                purchaseUrl = itemMeta.purchaseUrl;
-                requiresPrescription = itemMeta.requiresPrescription;
+                return {
+                  ...item,
+                  purchaseUrl: itemMeta.purchaseUrl,
+                  requiresPrescription: itemMeta.requiresPrescription,
+                };
               }
             } catch {
-              // Mantém valores do item
+              // Mantém valores originais do item
             }
-          }
+            return item;
+          })
+        );
 
-          const durationSummary =
-            item.currentQuantity <= 0
-              ? "esgotado"
-              : item.daysRemaining !== null && item.daysRemaining !== undefined
-              ? `restam ~${Math.round(item.daysRemaining)} dia(s)`
-              : "saldo baixo";
+        let bodyParametersForFinancials: [string, string, string, string] | null = null;
+        let singleItemForAction: LowStockAlertItem | null = null;
 
-          const sendResults = await Promise.all(
-            recipients.map((recipient: any) => {
-              const role = recipient.role || "owner";
-              const canViewFinancials = role === "owner" || role === "co_owner";
-              let actionParam = "Acesse o painel PetRec para registrar sua reposição.";
+        if (enrichedItems.length === 1) {
+          singleItemForAction = enrichedItems[0];
+        } else {
+          const top3Names = enrichedItems
+            .slice(0, 3)
+            .map((it) => it.name)
+            .join(", ");
+          const extraNamesSuffix =
+            enrichedItems.length > 3 ? ` +${enrichedItems.length - 3}` : "";
+          const itemsLabel = `${enrichedItems.length} itens (${top3Names}${extraNamesSuffix})`;
+
+          const statusSummaryParts = enrichedItems
+            .slice(0, 4)
+            .map((it) => `${it.name}: ${formatShortItemDuration(it)}`);
+          const remainingCount = enrichedItems.length - 4;
+          const summaryStatusLabel =
+            remainingCount > 0
+              ? `${statusSummaryParts.join(" | ")}; +${remainingCount} no painel`
+              : statusSummaryParts.join(" | ");
+
+          const hasAnyPrescription = enrichedItems.some((it) =>
+            Boolean(it.requiresPrescription)
+          );
+          const comprasUrl = `${getAppBaseUrl()}/compras`;
+          const consolidatedActionParam = hasAnyPrescription
+            ? `Há item(ns) com receita (renove com o vet). Confira todos os itens e links de compra em ${comprasUrl}`
+            : `Confira todos os itens e links de compra em ${comprasUrl}`;
+
+          bodyParametersForFinancials = [
+            petName,
+            itemsLabel,
+            summaryStatusLabel,
+            consolidatedActionParam,
+          ];
+        }
+
+        const sendResults = await Promise.all(
+          recipients.map((recipient: any) => {
+            const role = recipient.role || "owner";
+            const canViewFinancials = role === "owner" || role === "co_owner";
+
+            let bodyParameters: [string, string, string, string];
+
+            if (singleItemForAction) {
+              const durationSummary =
+                singleItemForAction.currentQuantity <= 0
+                  ? "esgotado"
+                  : singleItemForAction.daysRemaining !== null &&
+                    singleItemForAction.daysRemaining !== undefined
+                  ? `restam ~${Math.round(singleItemForAction.daysRemaining)} dia(s)`
+                  : "saldo baixo";
+
+              let actionParam =
+                "Acesse o painel PetRec para registrar sua reposição.";
 
               if (canViewFinancials) {
-                const hasRecompraLink = Boolean(purchaseUrl || item.name?.trim());
+                const hasRecompraLink = Boolean(
+                  singleItemForAction.purchaseUrl ||
+                    singleItemForAction.name?.trim()
+                );
                 const recompraUrl = hasRecompraLink
                   ? buildAbsoluteRecompraUrl(
-                      item.id,
+                      singleItemForAction.id,
                       "whatsapp",
                       recipient.userId ? String(recipient.userId) : undefined
                     )
                   : null;
 
-                if (requiresPrescription) {
+                if (singleItemForAction.requiresPrescription) {
                   actionParam = recompraUrl
                     ? `Item com receita: solicite renovação ao veterinário. Link para recompra: ${recompraUrl}`
                     : "Item com receita: solicite a renovação da receita ao veterinário com antecedência.";
@@ -413,34 +519,42 @@ export async function checkAndSendLowStockAlerts(params: {
                 }
               }
 
-              return sendMetaWhatsAppTemplateMessage({
-                to: recipient.phone,
-                templateName,
-                languageCode: templateLang,
-                bodyParameters: [
-                  petName,
-                  item.name,
-                  `${item.status} (${durationSummary})`,
-                  actionParam,
-                ],
-                apiToken,
-                phoneId,
-              });
-            })
-          );
+              bodyParameters = [
+                petName,
+                singleItemForAction.name,
+                `${singleItemForAction.status} (${durationSummary})`,
+                actionParam,
+              ];
+            } else {
+              const baseParams = bodyParametersForFinancials!;
+              bodyParameters = canViewFinancials
+                ? baseParams
+                : [
+                    baseParams[0],
+                    baseParams[1],
+                    baseParams[2],
+                    "Acesse o painel PetRec para acompanhar e registrar as reposições.",
+                  ];
+            }
 
-          if (sendResults.some((r) => r.success)) {
-            sentItemsToMark.push({
-              itemId: item.id as any,
-              status: item.status,
+            return sendMetaWhatsAppTemplateMessage({
+              to: recipient.phone,
+              templateName,
+              languageCode: templateLang,
+              bodyParameters,
+              apiToken,
+              phoneId,
             });
-          }
-        }
+          })
+        );
 
-        if (sentItemsToMark.length > 0) {
+        if (sendResults.some((r) => r.success)) {
           try {
             await client.mutation(api.inventory.markLowStockAlertsSent, {
-              items: sentItemsToMark,
+              items: enrichedItems.map((it) => ({
+                itemId: it.id as any,
+                status: it.status,
+              })),
             });
           } catch (markErr) {
             console.warn(
