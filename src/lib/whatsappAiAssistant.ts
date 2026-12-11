@@ -3266,7 +3266,7 @@ export async function executeAssistantToolCall(params: {
       const appUrl = (
         process.env.NEXT_PUBLIC_APP_URL ||
         process.env.NEXT_PUBLIC_HOST_URL ||
-        "https://petrec.vercel.app"
+        "https://petrec-woad.vercel.app"
       ).replace(/\/+$/, "");
 
       if (args.createInvite || args.invitedName || args.invitedEmail || args.invitedPhone) {

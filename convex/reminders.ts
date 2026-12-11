@@ -29,7 +29,7 @@ export const runDailyProactiveAlerts = internalAction({
     const baseUrl = (
       process.env.APP_URL ||
       process.env.NEXT_PUBLIC_APP_URL ||
-      "https://petrec.vercel.app"
+      "https://petrec-woad.vercel.app"
     ).replace(/\/+$/, "");
 
     const headers: Record<string, string> = {

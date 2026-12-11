@@ -320,7 +320,7 @@ function getAppBaseUrl(): string {
   return (
     process.env.NEXT_PUBLIC_APP_URL ||
     process.env.NEXT_PUBLIC_HOST_URL ||
-    "https://petrec.vercel.app"
+    "https://petrec-woad.vercel.app"
   ).replace(/\/+$/, "");
 }
 
