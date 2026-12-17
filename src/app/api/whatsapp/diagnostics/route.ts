@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../convex/_generated/api";
 import { getSessionFromRequest } from "@/lib/session";
+import {
+  AI_MULTIMODAL_MODEL_NAME,
+  AI_TEXT_MODEL_NAME,
+} from "@/lib/whatsappAiAssistant";
 
 const convex = new ConvexHttpClient(
   process.env.NEXT_PUBLIC_CONVEX_URL ||
@@ -96,7 +100,7 @@ export async function GET(request: Request) {
         process.env.NEXT_PUBLIC_CONVEX_URL ||
         "https://robust-bullfrog-290.convex.cloud",
       hasGeminiKey: !!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
-      aiModel: "gemini-3.5-flash-lite / gemini-4-hydrogen",
+      aiModel: `${AI_TEXT_MODEL_NAME} / ${AI_MULTIMODAL_MODEL_NAME}`,
     },
     metaApiLive,
     testSendResult,

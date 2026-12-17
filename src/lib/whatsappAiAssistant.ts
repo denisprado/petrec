@@ -25,7 +25,7 @@ import {
 export const AI_TEXT_MODEL_NAME =
   process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 export const AI_MULTIMODAL_MODEL_NAME =
-  process.env.GEMINI_MULTIMODAL_MODEL || "gemini-4-hydrogen";
+  process.env.GEMINI_MULTIMODAL_MODEL || AI_TEXT_MODEL_NAME;
 export const AI_MODEL_NAME = AI_TEXT_MODEL_NAME;
 
 export interface ConversationHistoryTurn {
@@ -5244,13 +5244,13 @@ function extractTextFromInteraction(interaction: any): string {
 }
 
 const MAX_AGENT_LOOP_STEPS = 4;
-const GEMINI_TEXT_STEP_TIMEOUT_MS = 10000;
-const GEMINI_MULTIMODAL_STEP_TIMEOUT_MS = 18000;
+const GEMINI_TEXT_STEP_TIMEOUT_MS = 15000;
+const GEMINI_MULTIMODAL_STEP_TIMEOUT_MS = 25000;
 
 /**
  * Executa o Agent Loop conversacional multi-step via Gemini Interactions API:
  * - Texto rápido: gemini-3.5-flash-lite com thinking_level: "minimal" (~0.5s–2s)
- * - Áudio / Foto: gemini-4-hydrogen com thinking_level: "low"
+ * - Áudio / Foto: modelo multimodal (padrão gemini-3.5-flash-lite, ou GEMINI_MULTIMODAL_MODEL)
  * - Envia histórico recente (memória curta) + entrada atual
  * - Se o modelo pedir ferramentas (function_call), executa contra o Convex via executePetRecTool
  * - Evita 2o round-trip desnecessário em desambiguação interativa ou troca simples de pet
@@ -5574,7 +5574,7 @@ async function runGeminiAgentLoop(params: {
 /**
  * Processa mensagens em linguagem natural (texto, áudio ou imagem) com arquitetura LLM-First otimizada:
  * 1. Texto -> gemini-3.5-flash-lite (thinking_level: "minimal") para respostas em ~1-2s.
- * 2. Áudio/Imagem -> gemini-4-hydrogen (thinking_level: "low") para máxima precisão multimodal.
+ * 2. Áudio/Imagem -> modelo multimodal configurado (padrão gemini-3.5-flash-lite para baixa latência no webhook).
  * 3. Fallback determinístico transparente se GEMINI_API_KEY estiver ausente ou houver erro transitório.
  */
 export async function processNaturalLanguageWithAI(params: {
@@ -5621,7 +5621,8 @@ export async function processNaturalLanguageWithAI(params: {
 
   const isMultimodal = Boolean(mediaType && mediaBase64);
   const selectedModel = isMultimodal ? AI_MULTIMODAL_MODEL_NAME : AI_TEXT_MODEL_NAME;
-  const thinkingLevel: "minimal" | "low" = isMultimodal ? "low" : "minimal";
+  const thinkingLevel: "minimal" | "low" =
+    selectedModel === AI_TEXT_MODEL_NAME ? "minimal" : "low";
   const stepTimeoutMs = isMultimodal
     ? GEMINI_MULTIMODAL_STEP_TIMEOUT_MS
     : GEMINI_TEXT_STEP_TIMEOUT_MS;
@@ -5634,7 +5635,7 @@ export async function processNaturalLanguageWithAI(params: {
 
   // 1. Caminho principal (LLM-First): Agente Conversacional Multi-Step
   if (client) {
-    const agentRes = await runGeminiAgentLoop({
+    let agentRes = await runGeminiAgentLoop({
       client,
       convex,
       modelName: selectedModel,
@@ -5670,6 +5671,50 @@ export async function processNaturalLanguageWithAI(params: {
     }
 
     aiError = agentRes.error || "Gemini retornou resposta vazia";
+
+    if (selectedModel !== AI_TEXT_MODEL_NAME) {
+      console.warn(
+        `[WhatsApp AI] Fallback de modelo (${selectedModel} -> ${AI_TEXT_MODEL_NAME}): ${aiError}`
+      );
+      agentRes = await runGeminiAgentLoop({
+        client,
+        convex,
+        modelName: AI_TEXT_MODEL_NAME,
+        thinkingLevel: "minimal",
+        stepTimeoutMs,
+        messageText,
+        initialSnapshot: snapshot,
+        userId,
+        conversationHistory,
+        mediaType,
+        mediaBase64,
+        mediaMimeType,
+        hasMeaningfulCaption,
+      });
+
+      if (agentRes.handled && agentRes.replyText) {
+        return {
+          handled: true,
+          replyText: `${mediaPrefix}${agentRes.replyText}`,
+          actionTaken: agentRes.actionTaken,
+          nextState: agentRes.nextState,
+          pendingActionPayload: agentRes.pendingActionPayload,
+          newActivePetId: agentRes.newActivePetId,
+          usedGemini: true,
+          telemetry: {
+            aiEngine: "gemini",
+            aiModel: AI_TEXT_MODEL_NAME,
+            toolsCalled: agentRes.toolsCalled,
+            aiLatencyMs: agentRes.latencyMs,
+            aiError,
+          },
+        };
+      }
+
+      if (agentRes.error) {
+        aiError = `${aiError} | fallback ${AI_TEXT_MODEL_NAME}: ${agentRes.error}`;
+      }
+    }
   } else {
     aiError = "GEMINI_API_KEY não configurada no ambiente";
   }
@@ -5697,17 +5742,34 @@ export async function processNaturalLanguageWithAI(params: {
 
   if (mediaType && !hasMeaningfulCaption) {
     const mediaLabel = mediaType === "audio" ? "áudio" : "foto/receita";
+    if (!client) {
+      return {
+        handled: true,
+        replyText:
+          `📎 Recebi seu *${mediaLabel}* para *${currentPet.name}*!\n\n` +
+          `Para interpretar áudios e fotos automaticamente sem legenda, configure a variável \`GEMINI_API_KEY\` na Vercel.\n` +
+          `💡 _Dica: você também pode reenviar com uma legenda curta (ex: "Tomou vacina V10" ou "Receitou Apoquel 5,4mg 12/12h")._`,
+        actionTaken: "media_needs_key_or_caption",
+        nextState: "IDLE",
+        usedGemini: false,
+        telemetry: {
+          aiEngine: "fallback",
+          aiError,
+        },
+      };
+    }
+
     return {
       handled: true,
       replyText:
-        `📎 Recebi seu *${mediaLabel}* para *${currentPet.name}*!\n\n` +
-        `Para interpretar áudios e fotos automaticamente sem legenda, configure a variável \`GEMINI_API_KEY\` na Vercel.\n` +
-        `💡 _Dica: você também pode reenviar com uma legenda curta (ex: "Tomou vacina V10" ou "Receitou Apoquel 5,4mg 12/12h")._`,
-      actionTaken: "media_needs_key_or_caption",
+        `📎 Recebi seu *${mediaLabel}* para *${currentPet.name}*, mas a análise demorou mais que o esperado.\n\n` +
+        `💡 _Por favor, tente reenviar em alguns segundos ou envie com uma legenda curta (ex: "Tomou vacina V10" ou "Receitou Apoquel 5,4mg 12/12h")._`,
+      actionTaken: "media_ai_error",
       nextState: "IDLE",
       usedGemini: false,
       telemetry: {
         aiEngine: "fallback",
+        aiModel: selectedModel,
         aiError,
       },
     };
