@@ -5454,8 +5454,24 @@ async function runGeminiAgentLoop(params: {
           );
           if (foundNewPet) {
             switchedToPetObj = foundNewPet;
+            // Atualiza o snapshot imediatamente antes de executar outras ferramentas no mesmo lote
+            try {
+              activeSnapshot = await buildPetContextSnapshot(
+                convex,
+                foundNewPet,
+                activeSnapshot.allPets
+              );
+              needsSnapshotRefresh = false;
+            } catch (refreshErr) {
+              console.warn(
+                "[WhatsApp AI Agent] Aviso ao atualizar snapshot após troca de pet:",
+                refreshErr
+              );
+              needsSnapshotRefresh = true;
+            }
+          } else {
+            needsSnapshotRefresh = true;
           }
-          needsSnapshotRefresh = true;
         } else if (execResult.kind === "write" && execResult.ok) {
           needsSnapshotRefresh = true;
         }
